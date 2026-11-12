@@ -17,6 +17,11 @@ set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
 set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
 add_subdirectory(deps/glfw EXCLUDE_FROM_ALL)
 
+find_package(Vulkan REQUIRED)
+
+message(STATUS "Vulkan headers: ${Vulkan_INCLUDE_DIRS}")
+message(STATUS "Vulkan library: ${Vulkan_LIBRARIES}")
+
 # All sources and headers live under src/
 file(GLOB_RECURSE WYRE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
@@ -37,8 +42,11 @@ endif()
 
 add_executable(wyre ${WYRE_SOURCES} ${WYRE_HEADERS})
 
-target_include_directories(wyre PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(wyre PRIVATE glfw)
+target_include_directories(wyre PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    ${Vulkan_INCLUDE_DIRS}
+)
+target_link_libraries(wyre PRIVATE glfw Vulkan::Vulkan)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(wyre PRIVATE -Wall -Wextra -Wpedantic)
