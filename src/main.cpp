@@ -1,5 +1,6 @@
 #include <volk.h>
 #include <VkBootstrap.h>
+#include <vulkan/vulkan_core.h>
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 
@@ -108,6 +109,39 @@ vk::Device createDevice(vk::PhysicalDevice physicalDevice, uint32_t &familyIndex
     return device;
 }
 
+GLFWwindow* create_window_glfw(const char* name = "", bool resize = true) {
+    auto ret = glfwInit();
+    if (ret == GLFW_FALSE) {
+        std::cerr << "failed to initialize glfw";
+        return nullptr;
+    }
+    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    if (!resize) glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
+
+    return glfwCreateWindow(1024, 768, name, NULL, NULL);
+}
+
+void destroy_window_glfw(GLFWwindow* window) {
+    glfwDestroyWindow(window);
+    glfwTerminate();
+}
+
+VkSurfaceKHR create_surface_glfw(VkInstance instance, GLFWwindow* window, VkAllocationCallbacks* allocator = nullptr) {
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    VkResult err = glfwCreateWindowSurface(instance, window, allocator, &surface);
+    if (err) {
+        const char* err_msg;
+        int ret = glfwGetError(&err_msg);
+        if (ret != 0) {
+            std::cout << ret << " ";
+            if (err_msg != nullptr) std::cout << err_msg;
+            std::cout << "\n";
+        }
+        surface = VK_NULL_HANDLE;
+    }
+    return surface;
+}
+
 int main() {
 
     std::cout << "Hello wyre!" << std::endl;
@@ -141,12 +175,9 @@ int main() {
     // assert(device);
     // VULKAN_HPP_DEFAULT_DISPATCHER.init(device);
 
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    GLFWwindow* window = create_window_glfw("wyre");
 
-    GLFWwindow* window = glfwCreateWindow(1024, 768, "wyre", NULL, NULL);
-    assert(window);
-
-    VkSurfaceKHR surface = createSurface(instance.instance, window);
+    VkSurfaceKHR surface = create_surface_glfw(instance.instance, window);
     assert(surface);
 
     vkb::PhysicalDeviceSelector selector {instance};
@@ -158,8 +189,13 @@ int main() {
     assert(dev_ret);
     vkb::Device device = dev_ret.value();
 
-    int windowWidth = 0, windowHeight = 0;
-    glfwGetWindowSize(window, &windowWidth, &windowHeight);
+    auto graphics_queue_ret = device.get_queue(vkb::QueueType::graphics);
+    assert(graphics_queue_ret);
+    VkQueue graphics_queue = graphics_queue_ret.value();
+
+
+    // int windowWidth = 0, windowHeight = 0;
+    // glfwGetWindowSize(window, &windowWidth, &windowHeight);
 
     // vk::SwapchainCreateInfoKHR swapchainCreateInfo = {};
     // swapchainCreateInfo.surface = surface;
@@ -184,7 +220,6 @@ int main() {
         
     }
 
-    glfwDestroyWindow(window);
-    glfwTerminate();
+    destroy_window_glfw(window);
     return 0;
 }
