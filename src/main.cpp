@@ -304,11 +304,24 @@ int main() {
     VkPipeline graphics_pipeline;
     if (disp.createGraphicsPipelines(VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &graphics_pipeline) != VK_SUCCESS) {
         std::cout << "failed to create pipline\n";
+        destroy_window_glfw(window);
         return -1; // failed to create graphics pipeline
     }
 
     disp.destroyShaderModule(frag_module, nullptr);
     disp.destroyShaderModule(vert_module, nullptr);
+
+    // CREATE COMMAND POOL
+    VkCommandPoolCreateInfo pool_info = {};
+    pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    pool_info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    pool_info.queueFamilyIndex = device.get_queue_index(vkb::QueueType::graphics).value();
+    VkCommandPool command_pool;
+    if (disp.createCommandPool(&pool_info, nullptr, &command_pool) != VK_SUCCESS) {
+        std::cerr << "failed to create command pool";
+        destroy_window_glfw(window);
+        return 1;
+    }
 
     while (!glfwWindowShouldClose(window)) {
 
