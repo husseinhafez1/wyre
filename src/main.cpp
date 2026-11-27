@@ -40,6 +40,48 @@ struct SwapchainImageData {
     VkSemaphore render_finished = VK_NULL_HANDLE;
 };
 
+vkb::Instance create_instance() {
+    vkb::InstanceBuilder ib;
+    auto inst_ret = ib.set_app_name("wyre").request_validation_layers().use_default_debug_messenger().build();
+    if (!inst_ret) {
+        std::cerr << "can't create instance";
+        return vkb::Instance{};
+    }
+    vkb::Instance instance = inst_ret.value();
+    return instance;
+}
+
+vkb::PhysicalDevice create_physical_device(vkb::Instance instance, VkSurfaceKHR surface) {
+    vkb::PhysicalDeviceSelector selector {instance};
+    auto phys_ret = selector.set_surface(surface).set_minimum_version(1, 3).prefer_gpu_device_type(vkb::PreferredDeviceType::discrete).allow_any_gpu_device_type(true).select();
+    assert(phys_ret);
+
+    vkb::PhysicalDevice physical_device = phys_ret.value();
+
+    return physical_device;
+}
+
+vkb::Device create_device(vkb::PhysicalDevice physical_device) {
+    vkb::DeviceBuilder device_builder {physical_device};
+    auto dev_ret = device_builder.build();
+    assert(dev_ret);
+    vkb::Device device = dev_ret.value();
+    return device;
+}
+
+int create_swapchain(vkb::Device device, vkb::Swapchain& swapchain, GLFWwindow* window) {
+    int fb_w = 0, fb_h = 0;
+    glfwGetFramebufferSize(window, &fb_w, &fb_h);
+
+    vkb::SwapchainBuilder swapchain_builder{device};
+    swapchain_builder.set_desired_extent(static_cast<uint32_t>(fb_w), static_cast<uint32_t>(fb_h));
+    auto swap_ret = swapchain_builder.set_old_swapchain(swapchain).build();
+    assert(swap_ret);
+    vkb::destroy_swapchain(swapchain);
+    swapchain = swap_ret.value();
+    return 0;
+}
+
 std::vector<char> readFile(const std::string& filename) {
     std::ifstream file(filename, std::ios::ate | std::ios::binary);
 
@@ -115,13 +157,7 @@ int main() {
 
 
     // CREATE DEVICE
-    vkb::InstanceBuilder ib;
-    auto inst_ret = ib.set_app_name("wyre").request_validation_layers().use_default_debug_messenger().build();
-    if (!inst_ret) {
-        std::cerr << "can't create instance";
-        return 1;
-    }
-    vkb::Instance instance = inst_ret.value();
+    vkb::Instance instance = create_instance();
     volkLoadInstance(instance.instance);
 
     GLFWwindow* window = create_window_glfw("wyre");
@@ -129,16 +165,9 @@ int main() {
     VkSurfaceKHR surface = create_surface_glfw(instance.instance, window);
     assert(surface);
 
-    vkb::PhysicalDeviceSelector selector {instance};
-    auto phys_ret = selector.set_surface(surface).set_minimum_version(1, 3).select();
-    assert(phys_ret);
+    vkb::PhysicalDevice physical_device = create_physical_device(instance, surface);
 
-    vkb::PhysicalDevice physical_device = phys_ret.value();
-
-    vkb::DeviceBuilder device_builder {physical_device};
-    auto dev_ret = device_builder.build();
-    assert(dev_ret);
-    vkb::Device device = dev_ret.value();
+    vkb::Device device = create_device(physical_device);
     volkLoadDevice(device.device);
 
     vkb::DispatchTable disp = device.make_table();
@@ -151,20 +180,10 @@ int main() {
     if      (sample_counts & VK_SAMPLE_COUNT_8_BIT) msaa = VK_SAMPLE_COUNT_8_BIT;
     else if (sample_counts & VK_SAMPLE_COUNT_4_BIT) msaa = VK_SAMPLE_COUNT_4_BIT;
     else if (sample_counts & VK_SAMPLE_COUNT_2_BIT) msaa = VK_SAMPLE_COUNT_2_BIT;
-    std::cout << "MSAA samples: " << static_cast<int>(msaa) << "\n";
 
     // CREATE SWAPCHAIN
-    // Use the framebuffer size (in pixels). On Wayland the surface reports no fixed
-    // extent, so without this vk-bootstrap falls back to a tiny default size and the
-    // compositor stretches it, which looks blocky.
-    int fb_w = 0, fb_h = 0;
-    glfwGetFramebufferSize(window, &fb_w, &fb_h);
-
-    vkb::SwapchainBuilder swapchain_builder{device};
-    swapchain_builder.set_desired_extent(static_cast<uint32_t>(fb_w), static_cast<uint32_t>(fb_h));
-    auto swap_ret = swapchain_builder.build();
-    assert(swap_ret);
-    vkb::Swapchain swapchain = swap_ret.value();
+    vkb::Swapchain swapchain;
+    create_swapchain(device, swapchain, window);
 
 
     // GET QUEUES
@@ -542,31 +561,6 @@ int main() {
         destroy_msaa_resources();
     };
 
-    auto recreate_swapchain = [&]() -> bool {
-        // handle minimization: wait until the framebuffer has a non-zero size
-        int w = 0, h = 0;
-        glfwGetFramebufferSize(window, &w, &h);
-        while (w == 0 || h == 0) {
-            glfwWaitEvents();
-            glfwGetFramebufferSize(window, &w, &h);
-        }
-
-        disp.deviceWaitIdle();
-        destroy_swapchain_image_data();
-
-        swapchain_builder.set_desired_extent(static_cast<uint32_t>(w), static_cast<uint32_t>(h));
-        swapchain_builder.set_old_swapchain(swapchain);
-        auto ret = swapchain_builder.build();
-        if (!ret) {
-            std::cerr << "failed to recreate swapchain\n";
-            return false;
-        }
-        vkb::destroy_swapchain(swapchain); // destroy the old one
-        swapchain = ret.value();
-
-        return create_swapchain_image_data();
-    };
-
     if (!create_swapchain_image_data()) {
         destroy_window_glfw(window);
         return 1;
@@ -587,7 +581,7 @@ int main() {
             swapchain.swapchain, UINT64_MAX, frame.image_available, VK_NULL_HANDLE, &image_index);
 
         if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-            if (!recreate_swapchain()) break;
+            if (create_swapchain(device, swapchain, window) != 0) break;
             continue; // fence not reset yet, so no deadlock
         } else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
             std::cerr << "failed to acquire swapchain image\n";
@@ -685,7 +679,7 @@ int main() {
         result = disp.queuePresentKHR(pq, &present_info);
         if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || g_framebuffer_resized) {
             g_framebuffer_resized = false;
-            if (!recreate_swapchain()) break;
+            if (create_swapchain(device, swapchain, window) != 0) break;
         } else if (result != VK_SUCCESS) {
             std::cerr << "failed to present swapchain image\n";
             break;
