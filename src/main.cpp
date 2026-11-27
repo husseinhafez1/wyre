@@ -43,10 +43,7 @@ struct SwapchainImageData {
 vkb::Instance create_instance() {
     vkb::InstanceBuilder ib;
     auto inst_ret = ib.set_app_name("wyre").request_validation_layers().use_default_debug_messenger().build();
-    if (!inst_ret) {
-        std::cerr << "can't create instance";
-        return vkb::Instance{};
-    }
+    assert(inst_ret);
     vkb::Instance instance = inst_ret.value();
     return instance;
 }
@@ -76,9 +73,21 @@ int create_swapchain(vkb::Device device, vkb::Swapchain& swapchain, GLFWwindow* 
     vkb::SwapchainBuilder swapchain_builder{device};
     swapchain_builder.set_desired_extent(static_cast<uint32_t>(fb_w), static_cast<uint32_t>(fb_h));
     auto swap_ret = swapchain_builder.set_old_swapchain(swapchain).build();
-    assert(swap_ret);
+    assert(swap_ret); // should probably return here and handle it in main to free up the resources
     vkb::destroy_swapchain(swapchain);
     swapchain = swap_ret.value();
+    return 0;
+}
+
+int get_queues(vkb::Device device, VkQueue &gq, VkQueue &pq) {
+    auto gq_ret = device.get_queue(vkb::QueueType::graphics);
+    assert(gq_ret); // should probably return here and handle it in main to free up the resources
+    gq = gq_ret.value();
+
+    auto pq_ret = device.get_queue(vkb::QueueType::present);
+    assert(pq_ret); // should probably return here and handle it in main to free up the resources
+    pq = pq_ret.value();
+
     return 0;
 }
 
@@ -183,17 +192,13 @@ int main() {
 
     // CREATE SWAPCHAIN
     vkb::Swapchain swapchain;
-    create_swapchain(device, swapchain, window);
+    create_swapchain(device, swapchain, window); // check if returns 0
 
 
     // GET QUEUES
-    auto gq_ret = device.get_queue(vkb::QueueType::graphics);
-    assert(gq_ret);
-    VkQueue gq = gq_ret.value();
+    VkQueue gq, pq;
+    get_queues(device, gq, pq); // check if returns 0
 
-    auto pq_ret = device.get_queue(vkb::QueueType::present);
-    assert(pq_ret);
-    VkQueue pq = pq_ret.value();
 
     // CREATE RENDER PASS (MSAA color attachment + resolve attachment)
     VkAttachmentDescription color_attachment = {};
