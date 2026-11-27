@@ -63,6 +63,7 @@ int main() {
         return 1;
     }
     vkb::Instance instance = inst_ret.value();
+    volkLoadInstance(instance.instance);
 
     vkb::InstanceDispatchTable inst_disp = instance.make_table();
 
@@ -81,6 +82,7 @@ int main() {
     auto dev_ret = device_builder.build();
     assert(dev_ret);
     vkb::Device device = dev_ret.value();
+    volkLoadDevice(device.device);
 
     vkb::DispatchTable disp = device.make_table();
 
@@ -99,6 +101,50 @@ int main() {
     auto pq_ret = device.get_queue(vkb::QueueType::present);
     assert(pq_ret);
     VkQueue pq = pq_ret.value();
+
+    // CREATE RENDER PASS
+    VkAttachmentDescription color_attachment = {};
+    color_attachment.format = swapchain.image_format;
+    color_attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    color_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    color_attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    color_attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    color_attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    color_attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    color_attachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+
+    VkAttachmentReference color_attachment_ref = {};
+    color_attachment_ref.attachment = 0;
+    color_attachment_ref.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+    VkSubpassDescription subpass = {};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &color_attachment_ref;
+
+    VkSubpassDependency dependency = {};
+    dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+    dependency.dstSubpass = 0;
+    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.srcAccessMask = 0;
+    dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
+    VkRenderPassCreateInfo render_pass_info = {};
+    render_pass_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    render_pass_info.attachmentCount = 1;
+    render_pass_info.pAttachments = &color_attachment;
+    render_pass_info.subpassCount = 1;
+    render_pass_info.pSubpasses = &subpass;
+    render_pass_info.dependencyCount = 1;
+    render_pass_info.pDependencies = &dependency;
+
+    VkRenderPass render_pass;
+    if (disp.createRenderPass(&render_pass_info, nullptr, &render_pass) != VK_SUCCESS) {
+        std::cerr << "failed to create render pass\n";
+        destroy_window_glfw(window);
+        return -1;
+    }
 
 
     while (!glfwWindowShouldClose(window)) {
