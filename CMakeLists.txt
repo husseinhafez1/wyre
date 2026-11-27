@@ -70,3 +70,55 @@ target_link_libraries(wyre PRIVATE
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(wyre PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+# ---------------------------------------------------------------------------
+# Shaders: res/shaders/*.{vert,frag,...} -> res/shaders/*.{vert,frag,...}.spv
+# The .spv files are written next to their sources.
+# ---------------------------------------------------------------------------
+set(WYRE_SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders")
+
+# glslc ships with the Vulkan SDK (FindVulkan exposes it); glslangValidator is the fallback.
+find_program(WYRE_GLSLC NAMES glslc HINTS "${Vulkan_GLSLC_EXECUTABLE}")
+if(NOT WYRE_GLSLC AND Vulkan_GLSLC_EXECUTABLE)
+    set(WYRE_GLSLC "${Vulkan_GLSLC_EXECUTABLE}")
+endif()
+find_program(WYRE_GLSLANG NAMES glslangValidator HINTS "${Vulkan_GLSLANG_VALIDATOR_EXECUTABLE}")
+
+file(GLOB WYRE_SHADER_SOURCES CONFIGURE_DEPENDS
+    "${WYRE_SHADER_DIR}/*.vert"
+    "${WYRE_SHADER_DIR}/*.frag"
+    "${WYRE_SHADER_DIR}/*.comp"
+    "${WYRE_SHADER_DIR}/*.geom"
+    "${WYRE_SHADER_DIR}/*.tesc"
+    "${WYRE_SHADER_DIR}/*.tese"
+)
+
+if(NOT WYRE_SHADER_SOURCES)
+    message(WARNING "No shaders found in ${WYRE_SHADER_DIR}")
+elseif(NOT WYRE_GLSLC AND NOT WYRE_GLSLANG)
+    message(WARNING "Neither glslc nor glslangValidator found; shaders will not be compiled.")
+else()
+    set(WYRE_SPV_FILES "")
+    foreach(shader IN LISTS WYRE_SHADER_SOURCES)
+        set(spv "${shader}.spv")
+
+        if(WYRE_GLSLC)
+            set(compile_cmd "${WYRE_GLSLC}" "${shader}" -o "${spv}")
+        else()
+            set(compile_cmd "${WYRE_GLSLANG}" -V "${shader}" -o "${spv}")
+        endif()
+
+        get_filename_component(shader_name "${shader}" NAME)
+        add_custom_command(
+            OUTPUT "${spv}"
+            COMMAND ${compile_cmd}
+            DEPENDS "${shader}"
+            COMMENT "Compiling shader ${shader_name}"
+            VERBATIM
+        )
+        list(APPEND WYRE_SPV_FILES "${spv}")
+    endforeach()
+
+    add_custom_target(shaders ALL DEPENDS ${WYRE_SPV_FILES})
+    add_dependencies(wyre shaders)
+endif()

@@ -8,19 +8,43 @@
 #include <iostream>
 #include <cassert>
 #include <fstream>
+#include <vector>
+#include <string>
+#include <stdexcept>
+#include <cstdint>
 
 #define VK_CHECK(x) \
     do { \
-        vk::Result err = x; \
-        assert(err == vk::Result::eSuccess); \
+        VkResult err = x; \
+        assert(err == VK_SUCCESS); \
     } while (0)
 
+constexpr int MAX_FRAMES_IN_FLIGHT = 2;
+
+static bool g_framebuffer_resized = false;
+
+static void framebuffer_resize_callback(GLFWwindow*, int, int) {
+    g_framebuffer_resized = true;
+}
+
+struct FrameData {
+    VkCommandBuffer command_buffer = VK_NULL_HANDLE;
+    VkSemaphore image_available    = VK_NULL_HANDLE;
+    VkFence in_flight              = VK_NULL_HANDLE;
+};
+
+struct SwapchainImageData {
+    VkImage image               = VK_NULL_HANDLE;
+    VkImageView view            = VK_NULL_HANDLE;
+    VkFramebuffer framebuffer   = VK_NULL_HANDLE;
+    VkSemaphore render_finished = VK_NULL_HANDLE;
+};
 
 std::vector<char> readFile(const std::string& filename) {
     std::ifstream file(filename, std::ios::ate | std::ios::binary);
 
     if (!file.is_open()) {
-        throw std::runtime_error("failed to open file!");
+        throw std::runtime_error("failed to open file: " + filename);
     }
 
     size_t file_size = (size_t)file.tellg();
@@ -100,15 +124,13 @@ int main() {
     vkb::Instance instance = inst_ret.value();
     volkLoadInstance(instance.instance);
 
-    vkb::InstanceDispatchTable inst_disp = instance.make_table();
-
     GLFWwindow* window = create_window_glfw("wyre");
 
     VkSurfaceKHR surface = create_surface_glfw(instance.instance, window);
     assert(surface);
 
     vkb::PhysicalDeviceSelector selector {instance};
-    auto phys_ret = selector.set_surface(surface).set_minimum_version(1, 3).require_dedicated_transfer_queue().select();
+    auto phys_ret = selector.set_surface(surface).set_minimum_version(1, 3).select();
     assert(phys_ret);
 
     vkb::PhysicalDevice physical_device = phys_ret.value();
@@ -121,8 +143,25 @@ int main() {
 
     vkb::DispatchTable disp = device.make_table();
 
+    // PICK MSAA SAMPLE COUNT
+    VkPhysicalDeviceProperties phys_props;
+    vkGetPhysicalDeviceProperties(physical_device.physical_device, &phys_props);
+    VkSampleCountFlags sample_counts = phys_props.limits.framebufferColorSampleCounts;
+    VkSampleCountFlagBits msaa = VK_SAMPLE_COUNT_1_BIT;
+    if      (sample_counts & VK_SAMPLE_COUNT_8_BIT) msaa = VK_SAMPLE_COUNT_8_BIT;
+    else if (sample_counts & VK_SAMPLE_COUNT_4_BIT) msaa = VK_SAMPLE_COUNT_4_BIT;
+    else if (sample_counts & VK_SAMPLE_COUNT_2_BIT) msaa = VK_SAMPLE_COUNT_2_BIT;
+    std::cout << "MSAA samples: " << static_cast<int>(msaa) << "\n";
+
     // CREATE SWAPCHAIN
+    // Use the framebuffer size (in pixels). On Wayland the surface reports no fixed
+    // extent, so without this vk-bootstrap falls back to a tiny default size and the
+    // compositor stretches it, which looks blocky.
+    int fb_w = 0, fb_h = 0;
+    glfwGetFramebufferSize(window, &fb_w, &fb_h);
+
     vkb::SwapchainBuilder swapchain_builder{device};
+    swapchain_builder.set_desired_extent(static_cast<uint32_t>(fb_w), static_cast<uint32_t>(fb_h));
     auto swap_ret = swapchain_builder.build();
     assert(swap_ret);
     vkb::Swapchain swapchain = swap_ret.value();
@@ -137,25 +176,40 @@ int main() {
     assert(pq_ret);
     VkQueue pq = pq_ret.value();
 
-    // CREATE RENDER PASS
+    // CREATE RENDER PASS (MSAA color attachment + resolve attachment)
     VkAttachmentDescription color_attachment = {};
     color_attachment.format = swapchain.image_format;
-    color_attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    color_attachment.samples = msaa;
     color_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    color_attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    color_attachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     color_attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     color_attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     color_attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    color_attachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    color_attachment.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+    VkAttachmentDescription resolve_attachment = {};
+    resolve_attachment.format = swapchain.image_format;
+    resolve_attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    resolve_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    resolve_attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    resolve_attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    resolve_attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    resolve_attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    resolve_attachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 
     VkAttachmentReference color_attachment_ref = {};
     color_attachment_ref.attachment = 0;
     color_attachment_ref.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
+    VkAttachmentReference resolve_attachment_ref = {};
+    resolve_attachment_ref.attachment = 1;
+    resolve_attachment_ref.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
     VkSubpassDescription subpass = {};
     subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     subpass.colorAttachmentCount = 1;
     subpass.pColorAttachments = &color_attachment_ref;
+    subpass.pResolveAttachments = &resolve_attachment_ref;
 
     VkSubpassDependency dependency = {};
     dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
@@ -165,10 +219,12 @@ int main() {
     dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
 
+    VkAttachmentDescription rp_attachments[] = { color_attachment, resolve_attachment };
+
     VkRenderPassCreateInfo render_pass_info = {};
     render_pass_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    render_pass_info.attachmentCount = 1;
-    render_pass_info.pAttachments = &color_attachment;
+    render_pass_info.attachmentCount = 2;
+    render_pass_info.pAttachments = rp_attachments;
     render_pass_info.subpassCount = 1;
     render_pass_info.pSubpasses = &subpass;
     render_pass_info.dependencyCount = 1;
@@ -250,7 +306,7 @@ int main() {
     VkPipelineMultisampleStateCreateInfo multisampling = {};
     multisampling.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
     multisampling.sampleShadingEnable = VK_FALSE;
-    multisampling.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    multisampling.rasterizationSamples = msaa;
 
     VkPipelineColorBlendAttachmentState colorBlendAttachment = {};
     colorBlendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
@@ -275,7 +331,7 @@ int main() {
     VkPipelineLayout pipeline_layout;
     if (disp.createPipelineLayout(&pipeline_layout_info, nullptr, &pipeline_layout) != VK_SUCCESS) {
         std::cout << "failed to create pipeline layout\n";
-        return 1; // failed to create pipeline layout
+        return 1;
     }
 
     std::vector<VkDynamicState> dynamic_states = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
@@ -305,7 +361,7 @@ int main() {
     if (disp.createGraphicsPipelines(VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &graphics_pipeline) != VK_SUCCESS) {
         std::cout << "failed to create pipline\n";
         destroy_window_glfw(window);
-        return -1; // failed to create graphics pipeline
+        return -1;
     }
 
     disp.destroyShaderModule(frag_module, nullptr);
@@ -323,13 +379,342 @@ int main() {
         return 1;
     }
 
-    while (!glfwWindowShouldClose(window)) {
+    glfwSetFramebufferSizeCallback(window, framebuffer_resize_callback);
 
-        glfwPollEvents();
+    // CREATE FRAME DATA (one per frame in flight)
+    std::vector<FrameData> frames(MAX_FRAMES_IN_FLIGHT);
+    for (auto& frame : frames) {
+        VkCommandBufferAllocateInfo alloc_info = {};
+        alloc_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        alloc_info.commandPool = command_pool;
+        alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        alloc_info.commandBufferCount = 1;
 
-        
+        if (disp.allocateCommandBuffers(&alloc_info, &frame.command_buffer) != VK_SUCCESS) {
+            std::cerr << "failed to allocate command buffer\n";
+            return 1;
+        }
+
+        VkSemaphoreCreateInfo semaphore_info = {};
+        semaphore_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+
+        VkFenceCreateInfo fence_info = {};
+        fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        fence_info.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+
+        if (disp.createSemaphore(&semaphore_info, nullptr, &frame.image_available) != VK_SUCCESS ||
+            disp.createFence(&fence_info, nullptr, &frame.in_flight) != VK_SUCCESS) {
+            std::cerr << "failed to create frame sync objects\n";
+            return 1;
+        }
     }
 
+    // MSAA RESOURCES (depend on swapchain extent, so recreated with the swapchain)
+    VkImage        msaa_image  = VK_NULL_HANDLE;
+    VkDeviceMemory msaa_memory = VK_NULL_HANDLE;
+    VkImageView    msaa_view   = VK_NULL_HANDLE;
+
+    auto create_msaa_resources = [&]() -> bool {
+        VkImageCreateInfo img = {};
+        img.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        img.imageType = VK_IMAGE_TYPE_2D;
+        img.format = swapchain.image_format;
+        img.extent = { swapchain.extent.width, swapchain.extent.height, 1 };
+        img.mipLevels = 1;
+        img.arrayLayers = 1;
+        img.samples = msaa;
+        img.tiling = VK_IMAGE_TILING_OPTIMAL;
+        img.usage = VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        img.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        img.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+        if (disp.createImage(&img, nullptr, &msaa_image) != VK_SUCCESS) {
+            std::cerr << "failed to create msaa image\n";
+            return false;
+        }
+
+        VkMemoryRequirements req;
+        disp.getImageMemoryRequirements(msaa_image, &req);
+
+        VkPhysicalDeviceMemoryProperties mem_props;
+        vkGetPhysicalDeviceMemoryProperties(physical_device.physical_device, &mem_props);
+
+        uint32_t type_index = UINT32_MAX;
+        for (uint32_t i = 0; i < mem_props.memoryTypeCount; i++) {
+            if ((req.memoryTypeBits & (1u << i)) &&
+                (mem_props.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+                type_index = i;
+                break;
+            }
+        }
+        if (type_index == UINT32_MAX) {
+            std::cerr << "no suitable memory type for msaa image\n";
+            return false;
+        }
+
+        VkMemoryAllocateInfo alloc = {};
+        alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        alloc.allocationSize = req.size;
+        alloc.memoryTypeIndex = type_index;
+
+        if (disp.allocateMemory(&alloc, nullptr, &msaa_memory) != VK_SUCCESS) {
+            std::cerr << "failed to allocate msaa memory\n";
+            return false;
+        }
+        disp.bindImageMemory(msaa_image, msaa_memory, 0);
+
+        VkImageViewCreateInfo view = {};
+        view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        view.image = msaa_image;
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = swapchain.image_format;
+        view.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+        if (disp.createImageView(&view, nullptr, &msaa_view) != VK_SUCCESS) {
+            std::cerr << "failed to create msaa image view\n";
+            return false;
+        }
+        return true;
+    };
+
+    auto destroy_msaa_resources = [&]() {
+        if (msaa_view)   disp.destroyImageView(msaa_view, nullptr);
+        if (msaa_image)  disp.destroyImage(msaa_image, nullptr);
+        if (msaa_memory) disp.freeMemory(msaa_memory, nullptr);
+        msaa_view = VK_NULL_HANDLE;
+        msaa_image = VK_NULL_HANDLE;
+        msaa_memory = VK_NULL_HANDLE;
+    };
+
+    // SWAPCHAIN IMAGE DATA (msaa image, image views, framebuffers, render-finished semaphores)
+    std::vector<SwapchainImageData> sc_images;
+
+    auto create_swapchain_image_data = [&]() -> bool {
+        if (!create_msaa_resources()) return false;
+
+        auto images_ret = swapchain.get_images();
+        auto views_ret  = swapchain.get_image_views();
+        if (!images_ret || !views_ret) return false;
+
+        auto& images = images_ret.value();
+        auto& views  = views_ret.value();
+
+        sc_images.resize(images.size());
+        for (size_t i = 0; i < images.size(); i++) {
+            sc_images[i].image = images[i];
+            sc_images[i].view  = views[i];
+
+            // attachment 0 = msaa color, attachment 1 = swapchain image (resolve target)
+            VkImageView attachments[] = { msaa_view, views[i] };
+
+            VkFramebufferCreateInfo fb_info = {};
+            fb_info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+            fb_info.renderPass = render_pass;
+            fb_info.attachmentCount = 2;
+            fb_info.pAttachments = attachments;
+            fb_info.width  = swapchain.extent.width;
+            fb_info.height = swapchain.extent.height;
+            fb_info.layers = 1;
+
+            if (disp.createFramebuffer(&fb_info, nullptr, &sc_images[i].framebuffer) != VK_SUCCESS) {
+                std::cerr << "failed to create framebuffer\n";
+                return false;
+            }
+
+            VkSemaphoreCreateInfo semaphore_info = {};
+            semaphore_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+
+            if (disp.createSemaphore(&semaphore_info, nullptr, &sc_images[i].render_finished) != VK_SUCCESS) {
+                std::cerr << "failed to create render-finished semaphore\n";
+                return false;
+            }
+        }
+        return true;
+    };
+
+    auto destroy_swapchain_image_data = [&]() {
+        for (auto& s : sc_images) {
+            if (s.render_finished) disp.destroySemaphore(s.render_finished, nullptr);
+            if (s.framebuffer)     disp.destroyFramebuffer(s.framebuffer, nullptr);
+            if (s.view)            disp.destroyImageView(s.view, nullptr);
+        }
+        sc_images.clear();
+        destroy_msaa_resources();
+    };
+
+    auto recreate_swapchain = [&]() -> bool {
+        // handle minimization: wait until the framebuffer has a non-zero size
+        int w = 0, h = 0;
+        glfwGetFramebufferSize(window, &w, &h);
+        while (w == 0 || h == 0) {
+            glfwWaitEvents();
+            glfwGetFramebufferSize(window, &w, &h);
+        }
+
+        disp.deviceWaitIdle();
+        destroy_swapchain_image_data();
+
+        swapchain_builder.set_desired_extent(static_cast<uint32_t>(w), static_cast<uint32_t>(h));
+        swapchain_builder.set_old_swapchain(swapchain);
+        auto ret = swapchain_builder.build();
+        if (!ret) {
+            std::cerr << "failed to recreate swapchain\n";
+            return false;
+        }
+        vkb::destroy_swapchain(swapchain); // destroy the old one
+        swapchain = ret.value();
+
+        return create_swapchain_image_data();
+    };
+
+    if (!create_swapchain_image_data()) {
+        destroy_window_glfw(window);
+        return 1;
+    }
+
+    // MAIN LOOP
+    uint32_t current_frame = 0;
+
+    while (!glfwWindowShouldClose(window)) {
+        glfwPollEvents();
+
+        FrameData& frame = frames[current_frame];
+
+        disp.waitForFences(1, &frame.in_flight, VK_TRUE, UINT64_MAX);
+
+        uint32_t image_index = 0;
+        VkResult result = disp.acquireNextImageKHR(
+            swapchain.swapchain, UINT64_MAX, frame.image_available, VK_NULL_HANDLE, &image_index);
+
+        if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+            if (!recreate_swapchain()) break;
+            continue; // fence not reset yet, so no deadlock
+        } else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+            std::cerr << "failed to acquire swapchain image\n";
+            break;
+        }
+
+        // only reset the fence once we know we'll submit work
+        disp.resetFences(1, &frame.in_flight);
+
+        SwapchainImageData& sc_image = sc_images[image_index];
+
+        // RECORD COMMAND BUFFER
+        disp.resetCommandBuffer(frame.command_buffer, 0);
+
+        VkCommandBufferBeginInfo begin_info = {};
+        begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        if (disp.beginCommandBuffer(frame.command_buffer, &begin_info) != VK_SUCCESS) {
+            std::cerr << "failed to begin command buffer\n";
+            break;
+        }
+
+        // one clear value per attachment (index 1, the resolve target, ignores it)
+        VkClearValue clear_values[2] = {};
+        clear_values[0].color = { { 0.0f, 0.0f, 0.0f, 1.0f } };
+
+        VkRenderPassBeginInfo rp_begin = {};
+        rp_begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        rp_begin.renderPass = render_pass;
+        rp_begin.framebuffer = sc_image.framebuffer;
+        rp_begin.renderArea.offset = { 0, 0 };
+        rp_begin.renderArea.extent = swapchain.extent;
+        rp_begin.clearValueCount = 2;
+        rp_begin.pClearValues = clear_values;
+
+        disp.cmdBeginRenderPass(frame.command_buffer, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
+
+        disp.cmdBindPipeline(frame.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, graphics_pipeline);
+
+        // dynamic state: set every frame so it follows the swapchain extent
+        VkViewport dyn_viewport = {};
+        dyn_viewport.x = 0.0f;
+        dyn_viewport.y = 0.0f;
+        dyn_viewport.width  = (float)swapchain.extent.width;
+        dyn_viewport.height = (float)swapchain.extent.height;
+        dyn_viewport.minDepth = 0.0f;
+        dyn_viewport.maxDepth = 1.0f;
+
+        VkRect2D dyn_scissor = {};
+        dyn_scissor.offset = { 0, 0 };
+        dyn_scissor.extent = swapchain.extent;
+
+        disp.cmdSetViewport(frame.command_buffer, 0, 1, &dyn_viewport);
+        disp.cmdSetScissor(frame.command_buffer, 0, 1, &dyn_scissor);
+
+        disp.cmdDraw(frame.command_buffer, 3, 1, 0, 0);
+
+        disp.cmdEndRenderPass(frame.command_buffer);
+
+        if (disp.endCommandBuffer(frame.command_buffer) != VK_SUCCESS) {
+            std::cerr << "failed to record command buffer\n";
+            break;
+        }
+
+        // SUBMIT
+        VkSemaphore wait_semaphores[]      = { frame.image_available };
+        VkPipelineStageFlags wait_stages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
+        VkSemaphore signal_semaphores[]    = { sc_image.render_finished };
+
+        VkSubmitInfo submit_info = {};
+        submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit_info.waitSemaphoreCount = 1;
+        submit_info.pWaitSemaphores = wait_semaphores;
+        submit_info.pWaitDstStageMask = wait_stages;
+        submit_info.commandBufferCount = 1;
+        submit_info.pCommandBuffers = &frame.command_buffer;
+        submit_info.signalSemaphoreCount = 1;
+        submit_info.pSignalSemaphores = signal_semaphores;
+
+        if (disp.queueSubmit(gq, 1, &submit_info, frame.in_flight) != VK_SUCCESS) {
+            std::cerr << "failed to submit draw command buffer\n";
+            break;
+        }
+
+        // PRESENT
+        VkSwapchainKHR swapchains[] = { swapchain.swapchain };
+
+        VkPresentInfoKHR present_info = {};
+        present_info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+        present_info.waitSemaphoreCount = 1;
+        present_info.pWaitSemaphores = signal_semaphores;
+        present_info.swapchainCount = 1;
+        present_info.pSwapchains = swapchains;
+        present_info.pImageIndices = &image_index;
+
+        result = disp.queuePresentKHR(pq, &present_info);
+        if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || g_framebuffer_resized) {
+            g_framebuffer_resized = false;
+            if (!recreate_swapchain()) break;
+        } else if (result != VK_SUCCESS) {
+            std::cerr << "failed to present swapchain image\n";
+            break;
+        }
+
+        current_frame = (current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
+    }
+
+    disp.deviceWaitIdle();
+
+    // CLEANUP
+    destroy_swapchain_image_data(); // also destroys the msaa image, memory and view
+
+    for (auto& frame : frames) {
+        disp.destroySemaphore(frame.image_available, nullptr);
+        disp.destroyFence(frame.in_flight, nullptr);
+    }
+
+    disp.destroyCommandPool(command_pool, nullptr); // also frees the command buffers
+
+    disp.destroyPipeline(graphics_pipeline, nullptr);
+    disp.destroyPipelineLayout(pipeline_layout, nullptr);
+    disp.destroyRenderPass(render_pass, nullptr);
+
+    vkb::destroy_swapchain(swapchain);
+    vkb::destroy_device(device);
+    vkb::destroy_surface(instance, surface);
+    vkb::destroy_instance(instance);
     destroy_window_glfw(window);
+
     return 0;
 }
