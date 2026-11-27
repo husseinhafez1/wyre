@@ -1,6 +1,10 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.22)
 
 project(wyre LANGUAGES C CXX)
+
+# Emit compile_commands.json so clangd/IDEs can resolve the include paths
+# (src/, deps/glfw, deps/volk, deps/vk-bootstrap) and stop showing false errors.
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,6 +25,16 @@ find_package(Vulkan REQUIRED)
 
 message(STATUS "Vulkan headers: ${Vulkan_INCLUDE_DIRS}")
 message(STATUS "Vulkan library: ${Vulkan_LIBRARIES}")
+
+# Vendored volk (deps/volk)
+set(VOLK_INSTALL OFF CACHE BOOL "" FORCE)
+set(VOLK_HEADERS_ONLY OFF CACHE BOOL "" FORCE)
+add_subdirectory(deps/volk EXCLUDE_FROM_ALL)
+
+# Vendored vk-bootstrap (deps/vk-bootstrap)
+set(VK_BOOTSTRAP_TEST OFF CACHE BOOL "" FORCE)
+set(VK_BOOTSTRAP_INSTALL OFF CACHE BOOL "" FORCE)
+add_subdirectory(deps/vk-bootstrap EXCLUDE_FROM_ALL)
 
 # All sources and headers live under src/
 file(GLOB_RECURSE WYRE_SOURCES CONFIGURE_DEPENDS
@@ -46,7 +60,12 @@ target_include_directories(wyre PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     ${Vulkan_INCLUDE_DIRS}
 )
-target_link_libraries(wyre PRIVATE glfw Vulkan::Vulkan)
+target_link_libraries(wyre PRIVATE
+    glfw
+    volk::volk
+    vk-bootstrap::vk-bootstrap
+    Vulkan::Vulkan
+)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(wyre PRIVATE -Wall -Wextra -Wpedantic)

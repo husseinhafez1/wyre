@@ -1,9 +1,15 @@
-#include "vulkan/vulkan.hpp"
+#include <volk.h>
+#include <VkBootstrap.h>
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 
 #include <vulkan/vulkan.hpp>
 #include <vulkan/vulkan_raii.hpp>
+
+// volk.h defines VK_NO_PROTOTYPES, so Vulkan-Hpp uses its dynamic dispatcher.
+// Its storage must be defined in exactly one translation unit. This has to be
+// *after* vulkan.hpp: in this header version the macro expands to the definition.
+VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 
 #include <iostream>
 #include <cassert>
@@ -106,46 +112,70 @@ int main() {
 
     std::cout << "Hello wyre!" << std::endl;
 
+    VkResult volkResult = volkInitialize();
+    assert(volkResult == VK_SUCCESS);
+
     int rc = glfwInit();
     assert(rc == GLFW_TRUE);
 
-    vk::Instance instance = createInstance();
+    // Load the global Vulkan functions through volk.
+    // VULKAN_HPP_DEFAULT_DISPATCHER.init(vkGetInstanceProcAddr);
 
-    std::vector<vk::PhysicalDevice> physicalDevices = instance.enumeratePhysicalDevices();
+    vkb::InstanceBuilder ib;
+    auto inst_ret = ib.set_app_name("wyre").request_validation_layers().use_default_debug_messenger().build();
+    if (!inst_ret) {
+        std::cerr << "can't create instance";
+        return 1;
+    }
+    vkb::Instance instance = inst_ret.value();
+    // vk::Instance instance = createInstance();
+    // VULKAN_HPP_DEFAULT_DISPATCHER.init(instance);
 
-    vk::PhysicalDevice physicalDevice = pickPhysicalDevice(physicalDevices);
-    assert(physicalDevice);
+    // std::vector<vk::PhysicalDevice> physicalDevices = instance.enumeratePhysicalDevices();
 
-    uint32_t familyIndex = 0;
-    vk::Device device = createDevice(physicalDevice, familyIndex);
-    assert(device);
+    // vk::PhysicalDevice physicalDevice = pickPhysicalDevice(physicalDevices);
+    // assert(physicalDevice);
+
+    // uint32_t familyIndex = 0;
+    // vk::Device device = createDevice(physicalDevice, familyIndex);
+    // assert(device);
+    // VULKAN_HPP_DEFAULT_DISPATCHER.init(device);
 
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
 
     GLFWwindow* window = glfwCreateWindow(1024, 768, "wyre", NULL, NULL);
     assert(window);
 
-    VkSurfaceKHR surface = createSurface(instance, window);
+    VkSurfaceKHR surface = createSurface(instance.instance, window);
     assert(surface);
+
+    vkb::PhysicalDeviceSelector selector {instance};
+    auto phys_ret = selector.set_surface(surface).set_minimum_version(1, 3).require_dedicated_transfer_queue().select();
+    assert(phys_ret);
+
+    vkb::DeviceBuilder device_builder {phys_ret.value()};
+    auto dev_ret = device_builder.build();
+    assert(dev_ret);
+    vkb::Device device = dev_ret.value();
 
     int windowWidth = 0, windowHeight = 0;
     glfwGetWindowSize(window, &windowWidth, &windowHeight);
 
-    vk::SwapchainCreateInfoKHR swapchainCreateInfo = {};
-    swapchainCreateInfo.surface = surface;
-    swapchainCreateInfo.minImageCount = 2;
-    swapchainCreateInfo.imageFormat = vk::Format::eR8G8B8A8Unorm; // some devices only support BGRA
-    swapchainCreateInfo.imageColorSpace = vk::ColorSpaceKHR::eSrgbNonlinear;
-    swapchainCreateInfo.imageExtent.width = windowWidth;
-    swapchainCreateInfo.imageExtent.height = windowHeight;
-    swapchainCreateInfo.imageArrayLayers = 1;
-    swapchainCreateInfo.imageUsage = vk::ImageUsageFlagBits::eColorAttachment;
-    swapchainCreateInfo.queueFamilyIndexCount = 1;
-    swapchainCreateInfo.pQueueFamilyIndices = &familyIndex;
-    swapchainCreateInfo.presentMode = vk::PresentModeKHR::eFifo;
+    // vk::SwapchainCreateInfoKHR swapchainCreateInfo = {};
+    // swapchainCreateInfo.surface = surface;
+    // swapchainCreateInfo.minImageCount = 2;
+    // swapchainCreateInfo.imageFormat = vk::Format::eR8G8B8A8Unorm; // some devices only support BGRA
+    // swapchainCreateInfo.imageColorSpace = vk::ColorSpaceKHR::eSrgbNonlinear;
+    // swapchainCreateInfo.imageExtent.width = windowWidth;
+    // swapchainCreateInfo.imageExtent.height = windowHeight;
+    // swapchainCreateInfo.imageArrayLayers = 1;
+    // swapchainCreateInfo.imageUsage = vk::ImageUsageFlagBits::eColorAttachment;
+    // swapchainCreateInfo.queueFamilyIndexCount = 1;
+    // swapchainCreateInfo.pQueueFamilyIndices = &familyIndex;
+    // swapchainCreateInfo.presentMode = vk::PresentModeKHR::eFifo;
 
-    vk::SwapchainKHR swapchain;
-    VK_CHECK(device.createSwapchainKHR(&swapchainCreateInfo, nullptr, &swapchain));
+    // vk::SwapchainKHR swapchain;
+    // VK_CHECK(device.createSwapchainKHR(&swapchainCreateInfo, nullptr, &swapchain));
 
     while (!glfwWindowShouldClose(window)) {
 
