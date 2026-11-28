@@ -54,6 +54,7 @@ vkb::PhysicalDevice create_physical_device(vkb::Instance instance, VkSurfaceKHR 
     assert(phys_ret);
 
     vkb::PhysicalDevice physical_device = phys_ret.value();
+    std::cout << "Picked device name: " << physical_device.properties.deviceName << std::endl;
 
     return physical_device;
 }
@@ -156,51 +157,7 @@ VkShaderModule createShaderModule(const vkb::DispatchTable& disp, const std::vec
     return shaderModule;
 }
 
-int main() {
-
-    std::cout << "Hello wyre!" << std::endl;
-
-    // INITIALIZE VOLK
-    VkResult volkResult = volkInitialize();
-    assert(volkResult == VK_SUCCESS);
-
-
-    // CREATE DEVICE
-    vkb::Instance instance = create_instance();
-    volkLoadInstance(instance.instance);
-
-    GLFWwindow* window = create_window_glfw("wyre");
-
-    VkSurfaceKHR surface = create_surface_glfw(instance.instance, window);
-    assert(surface);
-
-    vkb::PhysicalDevice physical_device = create_physical_device(instance, surface);
-
-    vkb::Device device = create_device(physical_device);
-    volkLoadDevice(device.device);
-
-    vkb::DispatchTable disp = device.make_table();
-
-    // PICK MSAA SAMPLE COUNT
-    VkPhysicalDeviceProperties phys_props;
-    vkGetPhysicalDeviceProperties(physical_device.physical_device, &phys_props);
-    VkSampleCountFlags sample_counts = phys_props.limits.framebufferColorSampleCounts;
-    VkSampleCountFlagBits msaa = VK_SAMPLE_COUNT_1_BIT;
-    if      (sample_counts & VK_SAMPLE_COUNT_8_BIT) msaa = VK_SAMPLE_COUNT_8_BIT;
-    else if (sample_counts & VK_SAMPLE_COUNT_4_BIT) msaa = VK_SAMPLE_COUNT_4_BIT;
-    else if (sample_counts & VK_SAMPLE_COUNT_2_BIT) msaa = VK_SAMPLE_COUNT_2_BIT;
-
-    // CREATE SWAPCHAIN
-    vkb::Swapchain swapchain;
-    create_swapchain(device, swapchain, window); // check if returns 0
-
-
-    // GET QUEUES
-    VkQueue gq, pq;
-    get_queues(device, gq, pq); // check if returns 0
-
-
-    // CREATE RENDER PASS (MSAA color attachment + resolve attachment)
+VkRenderPass create_render_pass(vkb::Swapchain swapchain, VkSampleCountFlagBits msaa, vkb::DispatchTable disp) {
     VkAttachmentDescription color_attachment = {};
     color_attachment.format = swapchain.image_format;
     color_attachment.samples = msaa;
@@ -257,9 +214,58 @@ int main() {
     VkRenderPass render_pass;
     if (disp.createRenderPass(&render_pass_info, nullptr, &render_pass) != VK_SUCCESS) {
         std::cerr << "failed to create render pass\n";
-        destroy_window_glfw(window);
-        return -1;
+        assert(false);
     }
+
+    return render_pass;
+}
+
+int main() {
+
+    std::cout << "Hello wyre!" << std::endl;
+
+    // INITIALIZE VOLK
+    VkResult volkResult = volkInitialize();
+    assert(volkResult == VK_SUCCESS);
+
+
+    // CREATE DEVICE
+    vkb::Instance instance = create_instance();
+    volkLoadInstance(instance.instance);
+
+    GLFWwindow* window = create_window_glfw("wyre");
+
+    VkSurfaceKHR surface = create_surface_glfw(instance.instance, window);
+    assert(surface);
+
+    vkb::PhysicalDevice physical_device = create_physical_device(instance, surface);
+
+    vkb::Device device = create_device(physical_device);
+    volkLoadDevice(device.device);
+
+    vkb::DispatchTable disp = device.make_table();
+
+    // PICK MSAA SAMPLE COUNT
+    VkPhysicalDeviceProperties phys_props;
+    vkGetPhysicalDeviceProperties(physical_device.physical_device, &phys_props);
+    VkSampleCountFlags sample_counts = phys_props.limits.framebufferColorSampleCounts;
+    VkSampleCountFlagBits msaa = VK_SAMPLE_COUNT_1_BIT;
+    if      (sample_counts & VK_SAMPLE_COUNT_8_BIT) msaa = VK_SAMPLE_COUNT_8_BIT;
+    else if (sample_counts & VK_SAMPLE_COUNT_4_BIT) msaa = VK_SAMPLE_COUNT_4_BIT;
+    else if (sample_counts & VK_SAMPLE_COUNT_2_BIT) msaa = VK_SAMPLE_COUNT_2_BIT;
+
+    // CREATE SWAPCHAIN
+    vkb::Swapchain swapchain;
+    create_swapchain(device, swapchain, window); // check if returns 0
+
+
+    // GET QUEUES
+    VkQueue gq, pq;
+    get_queues(device, gq, pq); // check if returns 0
+
+
+    // CREATE RENDER PASS (MSAA color attachment + resolve attachment)
+    VkRenderPass render_pass = create_render_pass(swapchain, msaa, disp);
 
 
     // CREATE GRAPHICS PIPELINE
