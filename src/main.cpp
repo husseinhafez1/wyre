@@ -219,54 +219,7 @@ VkRenderPass create_render_pass(vkb::Swapchain swapchain, VkSampleCountFlagBits 
     return render_pass;
 }
 
-int main() {
-
-    std::cout << "Hello wyre!" << std::endl;
-
-    // INITIALIZE VOLK
-    VkResult volkResult = volkInitialize();
-    assert(volkResult == VK_SUCCESS);
-
-
-    // CREATE DEVICE
-    vkb::Instance instance = create_instance();
-    volkLoadInstance(instance.instance);
-
-    GLFWwindow* window = create_window_glfw("wyre");
-
-    VkSurfaceKHR surface = create_surface_glfw(instance.instance, window);
-    assert(surface);
-
-    vkb::PhysicalDevice physical_device = create_physical_device(instance, surface);
-
-    vkb::Device device = create_device(physical_device);
-    volkLoadDevice(device.device);
-
-    vkb::DispatchTable disp = device.make_table();
-
-    // PICK MSAA SAMPLE COUNT
-    VkPhysicalDeviceProperties phys_props;
-    vkGetPhysicalDeviceProperties(physical_device.physical_device, &phys_props);
-    VkSampleCountFlags sample_counts = phys_props.limits.framebufferColorSampleCounts;
-    VkSampleCountFlagBits msaa = VK_SAMPLE_COUNT_1_BIT;
-    if      (sample_counts & VK_SAMPLE_COUNT_8_BIT) msaa = VK_SAMPLE_COUNT_8_BIT;
-    else if (sample_counts & VK_SAMPLE_COUNT_4_BIT) msaa = VK_SAMPLE_COUNT_4_BIT;
-    else if (sample_counts & VK_SAMPLE_COUNT_2_BIT) msaa = VK_SAMPLE_COUNT_2_BIT;
-
-    // CREATE SWAPCHAIN
-    vkb::Swapchain swapchain;
-    create_swapchain(device, swapchain, window); // check if returns 0
-
-
-    // GET QUEUES
-    VkQueue gq, pq;
-    get_queues(device, gq, pq); // check if returns 0
-
-    // CREATE RENDER PASS (MSAA color attachment + resolve attachment)
-    VkRenderPass render_pass = create_render_pass(swapchain, msaa, disp);
-
-
-    // CREATE GRAPHICS PIPELINE
+VkPipeline create_graphics_pipeline(VkRenderPass render_pass, vkb::Swapchain swapchain, vkb::DispatchTable disp, VkSampleCountFlagBits msaa) {
     auto vert_code = readFile("res/shaders/triangle.vert.spv");
     auto frag_code = readFile("res/shaders/triangle.frag.spv");
 
@@ -274,8 +227,7 @@ int main() {
     VkShaderModule frag_module = createShaderModule(disp, frag_code);
     if (vert_module == VK_NULL_HANDLE || frag_module == VK_NULL_HANDLE) {
         std::cerr << "failed to create shader modules\n";
-        destroy_window_glfw(window);
-        return 1;
+        assert(false);
     }
 
     VkPipelineShaderStageCreateInfo vert_stage_info = {};
@@ -359,7 +311,7 @@ int main() {
     VkPipelineLayout pipeline_layout;
     if (disp.createPipelineLayout(&pipeline_layout_info, nullptr, &pipeline_layout) != VK_SUCCESS) {
         std::cout << "failed to create pipeline layout\n";
-        return 1;
+        assert(false);
     }
 
     std::vector<VkDynamicState> dynamic_states = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
@@ -388,12 +340,65 @@ int main() {
     VkPipeline graphics_pipeline;
     if (disp.createGraphicsPipelines(VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &graphics_pipeline) != VK_SUCCESS) {
         std::cout << "failed to create pipline\n";
-        destroy_window_glfw(window);
-        return -1;
+        assert(false);
     }
 
     disp.destroyShaderModule(frag_module, nullptr);
     disp.destroyShaderModule(vert_module, nullptr);
+    disp.destroyPipelineLayout(pipeline_layout, nullptr);
+
+    return graphics_pipeline;
+}
+
+int main() {
+
+    std::cout << "Hello wyre!" << std::endl;
+
+    // INITIALIZE VOLK
+    VkResult volkResult = volkInitialize();
+    assert(volkResult == VK_SUCCESS);
+
+
+    // CREATE DEVICE
+    vkb::Instance instance = create_instance();
+    volkLoadInstance(instance.instance);
+
+    GLFWwindow* window = create_window_glfw("wyre");
+
+    VkSurfaceKHR surface = create_surface_glfw(instance.instance, window);
+    assert(surface);
+
+    vkb::PhysicalDevice physical_device = create_physical_device(instance, surface);
+
+    vkb::Device device = create_device(physical_device);
+    volkLoadDevice(device.device);
+
+    vkb::DispatchTable disp = device.make_table();
+
+    // PICK MSAA SAMPLE COUNT
+    VkPhysicalDeviceProperties phys_props;
+    vkGetPhysicalDeviceProperties(physical_device.physical_device, &phys_props);
+    VkSampleCountFlags sample_counts = phys_props.limits.framebufferColorSampleCounts;
+    VkSampleCountFlagBits msaa = VK_SAMPLE_COUNT_1_BIT;
+    if      (sample_counts & VK_SAMPLE_COUNT_8_BIT) msaa = VK_SAMPLE_COUNT_8_BIT;
+    else if (sample_counts & VK_SAMPLE_COUNT_4_BIT) msaa = VK_SAMPLE_COUNT_4_BIT;
+    else if (sample_counts & VK_SAMPLE_COUNT_2_BIT) msaa = VK_SAMPLE_COUNT_2_BIT;
+
+    // CREATE SWAPCHAIN
+    vkb::Swapchain swapchain;
+    create_swapchain(device, swapchain, window); // check if returns 0
+
+
+    // GET QUEUES
+    VkQueue gq, pq;
+    get_queues(device, gq, pq); // check if returns 0
+
+    // CREATE RENDER PASS (MSAA color attachment + resolve attachment)
+    VkRenderPass render_pass = create_render_pass(swapchain, msaa, disp);
+
+
+    // CREATE GRAPHICS PIPELINE
+    VkPipeline graphics_pipeline = create_graphics_pipeline(render_pass, swapchain, disp, msaa);
 
     // CREATE COMMAND POOL
     VkCommandPoolCreateInfo pool_info = {};
@@ -710,7 +715,7 @@ int main() {
     disp.destroyCommandPool(command_pool, nullptr); // also frees the command buffers
 
     disp.destroyPipeline(graphics_pipeline, nullptr);
-    disp.destroyPipelineLayout(pipeline_layout, nullptr);
+    // disp.destroyPipelineLayout(pipeline_layout, nullptr);
     disp.destroyRenderPass(render_pass, nullptr);
 
     vkb::destroy_swapchain(swapchain);
