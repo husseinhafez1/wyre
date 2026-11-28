@@ -350,6 +350,50 @@ VkPipeline create_graphics_pipeline(VkRenderPass render_pass, vkb::Swapchain swa
     return graphics_pipeline;
 }
 
+VkCommandPool create_command_pool(vkb::Device device, vkb::DispatchTable disp) {
+    VkCommandPoolCreateInfo pool_info = {};
+    pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    pool_info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    pool_info.queueFamilyIndex = device.get_queue_index(vkb::QueueType::graphics).value();
+    VkCommandPool command_pool;
+    if (disp.createCommandPool(&pool_info, nullptr, &command_pool) != VK_SUCCESS) {
+        std::cerr << "failed to create command pool";
+        assert(false);
+    }
+    return command_pool;
+}
+
+std::vector<FrameData> create_frame_data(VkCommandPool command_pool, vkb::DispatchTable disp) {
+    std::vector<FrameData> frames(MAX_FRAMES_IN_FLIGHT);
+    for (auto& frame : frames) {
+        VkCommandBufferAllocateInfo alloc_info = {};
+        alloc_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        alloc_info.commandPool = command_pool;
+        alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        alloc_info.commandBufferCount = 1;
+
+        if (disp.allocateCommandBuffers(&alloc_info, &frame.command_buffer) != VK_SUCCESS) {
+            std::cerr << "failed to allocate command buffer\n";
+            assert(false);
+        }
+
+        VkSemaphoreCreateInfo semaphore_info = {};
+        semaphore_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+
+        VkFenceCreateInfo fence_info = {};
+        fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        fence_info.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+
+        if (disp.createSemaphore(&semaphore_info, nullptr, &frame.image_available) != VK_SUCCESS ||
+            disp.createFence(&fence_info, nullptr, &frame.in_flight) != VK_SUCCESS) {
+            std::cerr << "failed to create frame sync objects\n";
+            assert(false);
+        }
+    }
+
+    return frames;
+}
+
 int main() {
 
     std::cout << "Hello wyre!" << std::endl;
@@ -396,51 +440,16 @@ int main() {
     // CREATE RENDER PASS (MSAA color attachment + resolve attachment)
     VkRenderPass render_pass = create_render_pass(swapchain, msaa, disp);
 
-
     // CREATE GRAPHICS PIPELINE
     VkPipeline graphics_pipeline = create_graphics_pipeline(render_pass, swapchain, disp, msaa);
 
     // CREATE COMMAND POOL
-    VkCommandPoolCreateInfo pool_info = {};
-    pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    pool_info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-    pool_info.queueFamilyIndex = device.get_queue_index(vkb::QueueType::graphics).value();
-    VkCommandPool command_pool;
-    if (disp.createCommandPool(&pool_info, nullptr, &command_pool) != VK_SUCCESS) {
-        std::cerr << "failed to create command pool";
-        destroy_window_glfw(window);
-        return 1;
-    }
+    VkCommandPool command_pool = create_command_pool(device, disp);
 
     glfwSetFramebufferSizeCallback(window, framebuffer_resize_callback);
 
     // CREATE FRAME DATA (one per frame in flight)
-    std::vector<FrameData> frames(MAX_FRAMES_IN_FLIGHT);
-    for (auto& frame : frames) {
-        VkCommandBufferAllocateInfo alloc_info = {};
-        alloc_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-        alloc_info.commandPool = command_pool;
-        alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        alloc_info.commandBufferCount = 1;
-
-        if (disp.allocateCommandBuffers(&alloc_info, &frame.command_buffer) != VK_SUCCESS) {
-            std::cerr << "failed to allocate command buffer\n";
-            return 1;
-        }
-
-        VkSemaphoreCreateInfo semaphore_info = {};
-        semaphore_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-
-        VkFenceCreateInfo fence_info = {};
-        fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        fence_info.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-
-        if (disp.createSemaphore(&semaphore_info, nullptr, &frame.image_available) != VK_SUCCESS ||
-            disp.createFence(&fence_info, nullptr, &frame.in_flight) != VK_SUCCESS) {
-            std::cerr << "failed to create frame sync objects\n";
-            return 1;
-        }
-    }
+    std::vector<FrameData> frames = create_frame_data(command_pool, disp);
 
     // MSAA RESOURCES (depend on swapchain extent, so recreated with the swapchain)
     VkImage        msaa_image  = VK_NULL_HANDLE;
