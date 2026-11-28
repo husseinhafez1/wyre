@@ -1,7 +1,6 @@
 #include <cstddef>
 #include <volk.h>
 #include <VkBootstrap.h>
-#include <vulkan/vulkan_core.h>
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 
@@ -262,7 +261,6 @@ int main() {
     // GET QUEUES
     VkQueue gq, pq;
     get_queues(device, gq, pq); // check if returns 0
-
 
     // CREATE RENDER PASS (MSAA color attachment + resolve attachment)
     VkRenderPass render_pass = create_render_pass(swapchain, msaa, disp);
