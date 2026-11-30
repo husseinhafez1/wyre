@@ -36,6 +36,10 @@ set(VK_BOOTSTRAP_TEST OFF CACHE BOOL "" FORCE)
 set(VK_BOOTSTRAP_INSTALL OFF CACHE BOOL "" FORCE)
 add_subdirectory(deps/vk-bootstrap EXCLUDE_FROM_ALL)
 
+# Vendored Vulkan Memory Allocator (deps/vulkan-memory-allocator)
+set(VMA_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+add_subdirectory(deps/vulkan-memory-allocator EXCLUDE_FROM_ALL)
+
 # All sources and headers live under src/
 file(GLOB_RECURSE WYRE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
@@ -65,10 +69,22 @@ target_link_libraries(wyre PRIVATE
     volk::volk
     vk-bootstrap::vk-bootstrap
     Vulkan::Vulkan
+    GPUOpen::VulkanMemoryAllocator
+)
+
+# VMA is used together with volk: it gets all Vulkan entry points from
+# vmaImportVulkanFunctionsFromVolk(), so it must not load/declare its own.
+target_compile_definitions(wyre PRIVATE
+    VMA_STATIC_VULKAN_FUNCTIONS=0
+    VMA_DYNAMIC_VULKAN_FUNCTIONS=0
 )
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(wyre PRIVATE -Wall -Wextra -Wpedantic)
+
+    # VMA's implementation is third-party; don't drown the build in its warnings.
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/vma.cpp"
+        PROPERTIES COMPILE_OPTIONS "-w")
 endif()
 
 # ---------------------------------------------------------------------------

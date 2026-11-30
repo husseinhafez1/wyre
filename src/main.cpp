@@ -1,5 +1,15 @@
 #include <cstddef>
 #include <volk.h>
+
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wnullability-extension"
+#endif
+#include <vk_mem_alloc.h>
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+
 #include <VkBootstrap.h>
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
@@ -394,6 +404,24 @@ std::vector<FrameData> create_frame_data(VkCommandPool command_pool, vkb::Dispat
     return frames;
 }
 
+VmaAllocator create_allocator(vkb::Instance instance, vkb::PhysicalDevice physical_device, vkb::Device device) {
+    VmaAllocatorCreateInfo allocator_ci = {};
+    allocator_ci.instance = instance.instance;
+    allocator_ci.physicalDevice = physical_device.physical_device;
+    allocator_ci.device = device.device;
+    allocator_ci.vulkanApiVersion = device.instance_version;
+
+    VmaVulkanFunctions vulkan_functions = {};
+    VkResult result = vmaImportVulkanFunctionsFromVolk(&allocator_ci, &vulkan_functions);
+    assert(result == VK_SUCCESS);
+    allocator_ci.pVulkanFunctions = &vulkan_functions;
+
+    VmaAllocator allocator = nullptr;
+    result = vmaCreateAllocator(&allocator_ci, &allocator);
+    assert(result == VK_SUCCESS);
+    return allocator;
+}
+
 VkSampleCountFlagBits pick_msaa_sample_count(vkb::PhysicalDevice physical_device) {
     VkPhysicalDeviceProperties phys_props;
     vkGetPhysicalDeviceProperties(physical_device.physical_device, &phys_props);
@@ -405,7 +433,7 @@ VkSampleCountFlagBits pick_msaa_sample_count(vkb::PhysicalDevice physical_device
     return VK_SAMPLE_COUNT_1_BIT;
 }
 
-bool create_msaa_resources(const vkb::Swapchain& swapchain, VkSampleCountFlagBits msaa, vkb::PhysicalDevice physical_device, const vkb::DispatchTable& disp, VkImage& msaa_image, VkDeviceMemory& msaa_memory, VkImageView& msaa_view) {
+bool create_msaa_resources(VmaAllocator allocator, const vkb::Swapchain& swapchain, VkSampleCountFlagBits msaa, const vkb::DispatchTable& disp, VkImage& msaa_image, VmaAllocation& msaa_allocation, VkImageView& msaa_view) {
     VkImageCreateInfo img = {};
     img.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     img.imageType = VK_IMAGE_TYPE_2D;
@@ -419,40 +447,13 @@ bool create_msaa_resources(const vkb::Swapchain& swapchain, VkSampleCountFlagBit
     img.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     img.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
-    if (disp.createImage(&img, nullptr, &msaa_image) != VK_SUCCESS) {
+    VmaAllocationCreateInfo alloc_info = {};
+    alloc_info.usage = VMA_MEMORY_USAGE_AUTO;
+
+    if (vmaCreateImage(allocator, &img, &alloc_info, &msaa_image, &msaa_allocation, nullptr) != VK_SUCCESS) {
         std::cerr << "failed to create msaa image\n";
         return false;
     }
-
-    VkMemoryRequirements req;
-    disp.getImageMemoryRequirements(msaa_image, &req);
-
-    VkPhysicalDeviceMemoryProperties mem_props;
-    vkGetPhysicalDeviceMemoryProperties(physical_device.physical_device, &mem_props);
-
-    uint32_t type_index = UINT32_MAX;
-    for (uint32_t i = 0; i < mem_props.memoryTypeCount; i++) {
-        if ((req.memoryTypeBits & (1u << i)) &&
-            (mem_props.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
-            type_index = i;
-            break;
-        }
-    }
-    if (type_index == UINT32_MAX) {
-        std::cerr << "no suitable memory type for msaa image\n";
-        return false;
-    }
-
-    VkMemoryAllocateInfo alloc = {};
-    alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    alloc.allocationSize = req.size;
-    alloc.memoryTypeIndex = type_index;
-
-    if (disp.allocateMemory(&alloc, nullptr, &msaa_memory) != VK_SUCCESS) {
-        std::cerr << "failed to allocate msaa memory\n";
-        return false;
-    }
-    disp.bindImageMemory(msaa_image, msaa_memory, 0);
 
     VkImageViewCreateInfo view = {};
     view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -468,17 +469,16 @@ bool create_msaa_resources(const vkb::Swapchain& swapchain, VkSampleCountFlagBit
     return true;
 }
 
-void destroy_msaa_resources(const vkb::DispatchTable& disp, VkImage& msaa_image, VkDeviceMemory& msaa_memory, VkImageView& msaa_view) {
-    if (msaa_view)   disp.destroyImageView(msaa_view, nullptr);
-    if (msaa_image)  disp.destroyImage(msaa_image, nullptr);
-    if (msaa_memory) disp.freeMemory(msaa_memory, nullptr);
+void destroy_msaa_resources(VmaAllocator allocator, const vkb::DispatchTable& disp, VkImage& msaa_image, VmaAllocation& msaa_allocation, VkImageView& msaa_view) {
+    if (msaa_view)  disp.destroyImageView(msaa_view, nullptr);
+    if (msaa_image) vmaDestroyImage(allocator, msaa_image, msaa_allocation);
     msaa_view = VK_NULL_HANDLE;
     msaa_image = VK_NULL_HANDLE;
-    msaa_memory = VK_NULL_HANDLE;
+    msaa_allocation = nullptr;
 }
 
-bool create_swapchain_image_data(vkb::Swapchain& swapchain, VkRenderPass render_pass, VkSampleCountFlagBits msaa, vkb::PhysicalDevice physical_device, const vkb::DispatchTable& disp, VkImage& msaa_image, VkDeviceMemory& msaa_memory, VkImageView& msaa_view, std::vector<SwapchainImageData>& sc_images) {
-    if (!create_msaa_resources(swapchain, msaa, physical_device, disp, msaa_image, msaa_memory, msaa_view)) return false;
+bool create_swapchain_image_data(VmaAllocator allocator, vkb::Swapchain& swapchain, VkRenderPass render_pass, VkSampleCountFlagBits msaa, const vkb::DispatchTable& disp, VkImage& msaa_image, VmaAllocation& msaa_allocation, VkImageView& msaa_view, std::vector<SwapchainImageData>& sc_images) {
+    if (!create_msaa_resources(allocator, swapchain, msaa, disp, msaa_image, msaa_allocation, msaa_view)) return false;
 
     auto images_ret = swapchain.get_images();
     auto views_ret  = swapchain.get_image_views();
@@ -520,14 +520,14 @@ bool create_swapchain_image_data(vkb::Swapchain& swapchain, VkRenderPass render_
     return true;
 }
 
-void destroy_swapchain_image_data(const vkb::DispatchTable& disp, std::vector<SwapchainImageData>& sc_images, VkImage& msaa_image, VkDeviceMemory& msaa_memory, VkImageView& msaa_view) {
+void destroy_swapchain_image_data(VmaAllocator allocator, const vkb::DispatchTable& disp, std::vector<SwapchainImageData>& sc_images, VkImage& msaa_image, VmaAllocation& msaa_allocation, VkImageView& msaa_view) {
     for (auto& s : sc_images) {
         if (s.render_finished) disp.destroySemaphore(s.render_finished, nullptr);
         if (s.framebuffer)     disp.destroyFramebuffer(s.framebuffer, nullptr);
         if (s.view)            disp.destroyImageView(s.view, nullptr);
     }
     sc_images.clear();
-    destroy_msaa_resources(disp, msaa_image, msaa_memory, msaa_view);
+    destroy_msaa_resources(allocator, disp, msaa_image, msaa_allocation, msaa_view);
 }
 
 int record_command_buffer(const vkb::DispatchTable& disp, VkCommandBuffer command_buffer, VkRenderPass render_pass, VkFramebuffer framebuffer, VkPipeline graphics_pipeline, VkExtent2D extent) {
@@ -653,19 +653,19 @@ int draw_frame(const vkb::DispatchTable& disp, vkb::Swapchain& swapchain, std::v
     return 0;
 }
 
-int recreate_swapchain(vkb::Device device, vkb::Swapchain& swapchain, GLFWwindow* window, VkRenderPass render_pass, VkSampleCountFlagBits msaa, vkb::PhysicalDevice physical_device, const vkb::DispatchTable& disp, std::vector<SwapchainImageData>& sc_images, VkImage& msaa_image, VkDeviceMemory& msaa_memory, VkImageView& msaa_view) {
+int recreate_swapchain(VmaAllocator allocator, vkb::Device device, vkb::Swapchain& swapchain, GLFWwindow* window, VkRenderPass render_pass, VkSampleCountFlagBits msaa, const vkb::DispatchTable& disp, std::vector<SwapchainImageData>& sc_images, VkImage& msaa_image, VmaAllocation& msaa_allocation, VkImageView& msaa_view) {
     disp.deviceWaitIdle();
-    destroy_swapchain_image_data(disp, sc_images, msaa_image, msaa_memory, msaa_view);
+    destroy_swapchain_image_data(allocator, disp, sc_images, msaa_image, msaa_allocation, msaa_view);
 
     if (create_swapchain(device, swapchain, window) != 0) return -1;
-    if (!create_swapchain_image_data(swapchain, render_pass, msaa, physical_device, disp, msaa_image, msaa_memory, msaa_view, sc_images)) return -1;
+    if (!create_swapchain_image_data(allocator, swapchain, render_pass, msaa, disp, msaa_image, msaa_allocation, msaa_view, sc_images)) return -1;
     return 0;
 }
 
-void cleanup(vkb::Device device, vkb::Swapchain& swapchain, vkb::Instance instance, VkSurfaceKHR surface, GLFWwindow* window, const vkb::DispatchTable& disp, std::vector<FrameData>& frames, VkCommandPool command_pool, VkPipeline graphics_pipeline, VkRenderPass render_pass, std::vector<SwapchainImageData>& sc_images, VkImage& msaa_image, VkDeviceMemory& msaa_memory, VkImageView& msaa_view) {
+void cleanup(VmaAllocator allocator, vkb::Device device, vkb::Swapchain& swapchain, vkb::Instance instance, VkSurfaceKHR surface, GLFWwindow* window, const vkb::DispatchTable& disp, std::vector<FrameData>& frames, VkCommandPool command_pool, VkPipeline graphics_pipeline, VkRenderPass render_pass, std::vector<SwapchainImageData>& sc_images, VkImage& msaa_image, VmaAllocation& msaa_allocation, VkImageView& msaa_view) {
     disp.deviceWaitIdle();
 
-    destroy_swapchain_image_data(disp, sc_images, msaa_image, msaa_memory, msaa_view);
+    destroy_swapchain_image_data(allocator, disp, sc_images, msaa_image, msaa_allocation, msaa_view);
 
     for (auto& frame : frames) {
         disp.destroySemaphore(frame.image_available, nullptr);
@@ -678,6 +678,7 @@ void cleanup(vkb::Device device, vkb::Swapchain& swapchain, vkb::Instance instan
     disp.destroyRenderPass(render_pass, nullptr);
 
     vkb::destroy_swapchain(swapchain);
+    vmaDestroyAllocator(allocator);
     vkb::destroy_device(device);
     vkb::destroy_surface(instance, surface);
     vkb::destroy_instance(instance);
@@ -709,6 +710,9 @@ int main() {
 
     vkb::DispatchTable disp = device.make_table();
 
+    // CREATE VMA ALLOCATOR
+    VmaAllocator allocator = create_allocator(instance, physical_device, device);
+
     // PICK MSAA SAMPLE COUNT
     VkSampleCountFlagBits msaa = pick_msaa_sample_count(physical_device);
 
@@ -736,14 +740,14 @@ int main() {
     std::vector<FrameData> frames = create_frame_data(command_pool, disp);
 
     // MSAA RESOURCES (depend on swapchain extent, so recreated with the swapchain)
-    VkImage        msaa_image  = VK_NULL_HANDLE;
-    VkDeviceMemory msaa_memory = VK_NULL_HANDLE;
-    VkImageView    msaa_view   = VK_NULL_HANDLE;
+    VkImage       msaa_image      = VK_NULL_HANDLE;
+    VmaAllocation msaa_allocation = nullptr;
+    VkImageView   msaa_view       = VK_NULL_HANDLE;
 
     // SWAPCHAIN IMAGE DATA (msaa image, image views, framebuffers, render-finished semaphores)
     std::vector<SwapchainImageData> sc_images;
 
-    if (!create_swapchain_image_data(swapchain, render_pass, msaa, physical_device, disp, msaa_image, msaa_memory, msaa_view, sc_images)) {
+    if (!create_swapchain_image_data(allocator, swapchain, render_pass, msaa, disp, msaa_image, msaa_allocation, msaa_view, sc_images)) {
         destroy_window_glfw(window);
         return 1;
     }
@@ -759,14 +763,14 @@ int main() {
             break;
         }
         if (frame_result > 0) {
-            if (recreate_swapchain(device, swapchain, window, render_pass, msaa, physical_device, disp, sc_images, msaa_image, msaa_memory, msaa_view) != 0) {
+            if (recreate_swapchain(allocator, device, swapchain, window, render_pass, msaa, disp, sc_images, msaa_image, msaa_allocation, msaa_view) != 0) {
                 break;
             }
         }
     }
 
     // CLEANUP
-    cleanup(device, swapchain, instance, surface, window, disp, frames, command_pool, graphics_pipeline, render_pass, sc_images, msaa_image, msaa_memory, msaa_view);
+    cleanup(allocator, device, swapchain, instance, surface, window, disp, frames, command_pool, graphics_pipeline, render_pass, sc_images, msaa_image, msaa_allocation, msaa_view);
 
     return 0;
 }
