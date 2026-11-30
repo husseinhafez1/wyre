@@ -394,6 +394,296 @@ std::vector<FrameData> create_frame_data(VkCommandPool command_pool, vkb::Dispat
     return frames;
 }
 
+VkSampleCountFlagBits pick_msaa_sample_count(vkb::PhysicalDevice physical_device) {
+    VkPhysicalDeviceProperties phys_props;
+    vkGetPhysicalDeviceProperties(physical_device.physical_device, &phys_props);
+
+    VkSampleCountFlags sample_counts = phys_props.limits.framebufferColorSampleCounts;
+    if      (sample_counts & VK_SAMPLE_COUNT_8_BIT) return VK_SAMPLE_COUNT_8_BIT;
+    else if (sample_counts & VK_SAMPLE_COUNT_4_BIT) return VK_SAMPLE_COUNT_4_BIT;
+    else if (sample_counts & VK_SAMPLE_COUNT_2_BIT) return VK_SAMPLE_COUNT_2_BIT;
+    return VK_SAMPLE_COUNT_1_BIT;
+}
+
+bool create_msaa_resources(const vkb::Swapchain& swapchain, VkSampleCountFlagBits msaa, vkb::PhysicalDevice physical_device, const vkb::DispatchTable& disp, VkImage& msaa_image, VkDeviceMemory& msaa_memory, VkImageView& msaa_view) {
+    VkImageCreateInfo img = {};
+    img.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    img.imageType = VK_IMAGE_TYPE_2D;
+    img.format = swapchain.image_format;
+    img.extent = { swapchain.extent.width, swapchain.extent.height, 1 };
+    img.mipLevels = 1;
+    img.arrayLayers = 1;
+    img.samples = msaa;
+    img.tiling = VK_IMAGE_TILING_OPTIMAL;
+    img.usage = VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    img.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    img.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    if (disp.createImage(&img, nullptr, &msaa_image) != VK_SUCCESS) {
+        std::cerr << "failed to create msaa image\n";
+        return false;
+    }
+
+    VkMemoryRequirements req;
+    disp.getImageMemoryRequirements(msaa_image, &req);
+
+    VkPhysicalDeviceMemoryProperties mem_props;
+    vkGetPhysicalDeviceMemoryProperties(physical_device.physical_device, &mem_props);
+
+    uint32_t type_index = UINT32_MAX;
+    for (uint32_t i = 0; i < mem_props.memoryTypeCount; i++) {
+        if ((req.memoryTypeBits & (1u << i)) &&
+            (mem_props.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+            type_index = i;
+            break;
+        }
+    }
+    if (type_index == UINT32_MAX) {
+        std::cerr << "no suitable memory type for msaa image\n";
+        return false;
+    }
+
+    VkMemoryAllocateInfo alloc = {};
+    alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    alloc.allocationSize = req.size;
+    alloc.memoryTypeIndex = type_index;
+
+    if (disp.allocateMemory(&alloc, nullptr, &msaa_memory) != VK_SUCCESS) {
+        std::cerr << "failed to allocate msaa memory\n";
+        return false;
+    }
+    disp.bindImageMemory(msaa_image, msaa_memory, 0);
+
+    VkImageViewCreateInfo view = {};
+    view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    view.image = msaa_image;
+    view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view.format = swapchain.image_format;
+    view.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+    if (disp.createImageView(&view, nullptr, &msaa_view) != VK_SUCCESS) {
+        std::cerr << "failed to create msaa image view\n";
+        return false;
+    }
+    return true;
+}
+
+void destroy_msaa_resources(const vkb::DispatchTable& disp, VkImage& msaa_image, VkDeviceMemory& msaa_memory, VkImageView& msaa_view) {
+    if (msaa_view)   disp.destroyImageView(msaa_view, nullptr);
+    if (msaa_image)  disp.destroyImage(msaa_image, nullptr);
+    if (msaa_memory) disp.freeMemory(msaa_memory, nullptr);
+    msaa_view = VK_NULL_HANDLE;
+    msaa_image = VK_NULL_HANDLE;
+    msaa_memory = VK_NULL_HANDLE;
+}
+
+bool create_swapchain_image_data(vkb::Swapchain& swapchain, VkRenderPass render_pass, VkSampleCountFlagBits msaa, vkb::PhysicalDevice physical_device, const vkb::DispatchTable& disp, VkImage& msaa_image, VkDeviceMemory& msaa_memory, VkImageView& msaa_view, std::vector<SwapchainImageData>& sc_images) {
+    if (!create_msaa_resources(swapchain, msaa, physical_device, disp, msaa_image, msaa_memory, msaa_view)) return false;
+
+    auto images_ret = swapchain.get_images();
+    auto views_ret  = swapchain.get_image_views();
+    if (!images_ret || !views_ret) return false;
+
+    auto& images = images_ret.value();
+    auto& views  = views_ret.value();
+
+    sc_images.resize(images.size());
+    for (size_t i = 0; i < images.size(); i++) {
+        sc_images[i].image = images[i];
+        sc_images[i].view  = views[i];
+
+        // attachment 0 = msaa color, attachment 1 = swapchain image (resolve target)
+        VkImageView attachments[] = { msaa_view, views[i] };
+
+        VkFramebufferCreateInfo fb_info = {};
+        fb_info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fb_info.renderPass = render_pass;
+        fb_info.attachmentCount = 2;
+        fb_info.pAttachments = attachments;
+        fb_info.width  = swapchain.extent.width;
+        fb_info.height = swapchain.extent.height;
+        fb_info.layers = 1;
+
+        if (disp.createFramebuffer(&fb_info, nullptr, &sc_images[i].framebuffer) != VK_SUCCESS) {
+            std::cerr << "failed to create framebuffer\n";
+            return false;
+        }
+
+        VkSemaphoreCreateInfo semaphore_info = {};
+        semaphore_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+
+        if (disp.createSemaphore(&semaphore_info, nullptr, &sc_images[i].render_finished) != VK_SUCCESS) {
+            std::cerr << "failed to create render-finished semaphore\n";
+            return false;
+        }
+    }
+    return true;
+}
+
+void destroy_swapchain_image_data(const vkb::DispatchTable& disp, std::vector<SwapchainImageData>& sc_images, VkImage& msaa_image, VkDeviceMemory& msaa_memory, VkImageView& msaa_view) {
+    for (auto& s : sc_images) {
+        if (s.render_finished) disp.destroySemaphore(s.render_finished, nullptr);
+        if (s.framebuffer)     disp.destroyFramebuffer(s.framebuffer, nullptr);
+        if (s.view)            disp.destroyImageView(s.view, nullptr);
+    }
+    sc_images.clear();
+    destroy_msaa_resources(disp, msaa_image, msaa_memory, msaa_view);
+}
+
+int record_command_buffer(const vkb::DispatchTable& disp, VkCommandBuffer command_buffer, VkRenderPass render_pass, VkFramebuffer framebuffer, VkPipeline graphics_pipeline, VkExtent2D extent) {
+    VkCommandBufferBeginInfo begin_info = {};
+    begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    if (disp.beginCommandBuffer(command_buffer, &begin_info) != VK_SUCCESS) {
+        std::cerr << "failed to begin command buffer\n";
+        return -1;
+    }
+
+    // one clear value per attachment (index 1, the resolve target, ignores it)
+    VkClearValue clear_values[2] = {};
+    clear_values[0].color = { { 0.0f, 0.0f, 0.0f, 1.0f } };
+
+    VkRenderPassBeginInfo rp_begin = {};
+    rp_begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rp_begin.renderPass = render_pass;
+    rp_begin.framebuffer = framebuffer;
+    rp_begin.renderArea.offset = { 0, 0 };
+    rp_begin.renderArea.extent = extent;
+    rp_begin.clearValueCount = 2;
+    rp_begin.pClearValues = clear_values;
+
+    disp.cmdBeginRenderPass(command_buffer, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
+
+    disp.cmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, graphics_pipeline);
+
+    // dynamic state: set every frame so it follows the swapchain extent
+    VkViewport dyn_viewport = {};
+    dyn_viewport.x = 0.0f;
+    dyn_viewport.y = 0.0f;
+    dyn_viewport.width  = (float)extent.width;
+    dyn_viewport.height = (float)extent.height;
+    dyn_viewport.minDepth = 0.0f;
+    dyn_viewport.maxDepth = 1.0f;
+
+    VkRect2D dyn_scissor = {};
+    dyn_scissor.offset = { 0, 0 };
+    dyn_scissor.extent = extent;
+
+    disp.cmdSetViewport(command_buffer, 0, 1, &dyn_viewport);
+    disp.cmdSetScissor(command_buffer, 0, 1, &dyn_scissor);
+
+    disp.cmdDraw(command_buffer, 3, 1, 0, 0);
+
+    disp.cmdEndRenderPass(command_buffer);
+
+    if (disp.endCommandBuffer(command_buffer) != VK_SUCCESS) {
+        std::cerr << "failed to record command buffer\n";
+        return -1;
+    }
+
+    return 0;
+}
+
+int draw_frame(const vkb::DispatchTable& disp, vkb::Swapchain& swapchain, std::vector<FrameData>& frames, std::vector<SwapchainImageData>& sc_images, uint32_t& current_frame, VkQueue gq, VkQueue pq, VkRenderPass render_pass, VkPipeline graphics_pipeline) {
+    FrameData& frame = frames[current_frame];
+
+    disp.waitForFences(1, &frame.in_flight, VK_TRUE, UINT64_MAX);
+
+    uint32_t image_index = 0;
+    VkResult result = disp.acquireNextImageKHR(
+        swapchain.swapchain, UINT64_MAX, frame.image_available, VK_NULL_HANDLE, &image_index);
+
+    if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+        return 1; // caller recreates the swapchain; fence was not reset yet
+    } else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+        std::cerr << "failed to acquire swapchain image\n";
+        return -1;
+    }
+
+    // only reset the fence once we know we'll submit work
+    disp.resetFences(1, &frame.in_flight);
+
+    SwapchainImageData& sc_image = sc_images[image_index];
+
+    disp.resetCommandBuffer(frame.command_buffer, 0);
+    if (record_command_buffer(disp, frame.command_buffer, render_pass, sc_image.framebuffer, graphics_pipeline, swapchain.extent) != 0) {
+        return -1;
+    }
+
+    // SUBMIT
+    VkSemaphore wait_semaphores[]      = { frame.image_available };
+    VkPipelineStageFlags wait_stages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
+    VkSemaphore signal_semaphores[]    = { sc_image.render_finished };
+
+    VkSubmitInfo submit_info = {};
+    submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit_info.waitSemaphoreCount = 1;
+    submit_info.pWaitSemaphores = wait_semaphores;
+    submit_info.pWaitDstStageMask = wait_stages;
+    submit_info.commandBufferCount = 1;
+    submit_info.pCommandBuffers = &frame.command_buffer;
+    submit_info.signalSemaphoreCount = 1;
+    submit_info.pSignalSemaphores = signal_semaphores;
+
+    if (disp.queueSubmit(gq, 1, &submit_info, frame.in_flight) != VK_SUCCESS) {
+        std::cerr << "failed to submit draw command buffer\n";
+        return -1;
+    }
+
+    // PRESENT
+    VkSwapchainKHR swapchains[] = { swapchain.swapchain };
+
+    VkPresentInfoKHR present_info = {};
+    present_info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+    present_info.waitSemaphoreCount = 1;
+    present_info.pWaitSemaphores = signal_semaphores;
+    present_info.swapchainCount = 1;
+    present_info.pSwapchains = swapchains;
+    present_info.pImageIndices = &image_index;
+
+    result = disp.queuePresentKHR(pq, &present_info);
+    if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || g_framebuffer_resized) {
+        g_framebuffer_resized = false;
+        return 1; // caller recreates the swapchain
+    } else if (result != VK_SUCCESS) {
+        std::cerr << "failed to present swapchain image\n";
+        return -1;
+    }
+
+    current_frame = (current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
+    return 0;
+}
+
+int recreate_swapchain(vkb::Device device, vkb::Swapchain& swapchain, GLFWwindow* window, VkRenderPass render_pass, VkSampleCountFlagBits msaa, vkb::PhysicalDevice physical_device, const vkb::DispatchTable& disp, std::vector<SwapchainImageData>& sc_images, VkImage& msaa_image, VkDeviceMemory& msaa_memory, VkImageView& msaa_view) {
+    disp.deviceWaitIdle();
+    destroy_swapchain_image_data(disp, sc_images, msaa_image, msaa_memory, msaa_view);
+
+    if (create_swapchain(device, swapchain, window) != 0) return -1;
+    if (!create_swapchain_image_data(swapchain, render_pass, msaa, physical_device, disp, msaa_image, msaa_memory, msaa_view, sc_images)) return -1;
+    return 0;
+}
+
+void cleanup(vkb::Device device, vkb::Swapchain& swapchain, vkb::Instance instance, VkSurfaceKHR surface, GLFWwindow* window, const vkb::DispatchTable& disp, std::vector<FrameData>& frames, VkCommandPool command_pool, VkPipeline graphics_pipeline, VkRenderPass render_pass, std::vector<SwapchainImageData>& sc_images, VkImage& msaa_image, VkDeviceMemory& msaa_memory, VkImageView& msaa_view) {
+    disp.deviceWaitIdle();
+
+    destroy_swapchain_image_data(disp, sc_images, msaa_image, msaa_memory, msaa_view);
+
+    for (auto& frame : frames) {
+        disp.destroySemaphore(frame.image_available, nullptr);
+        disp.destroyFence(frame.in_flight, nullptr);
+    }
+
+    disp.destroyCommandPool(command_pool, nullptr); // also frees the command buffers
+
+    disp.destroyPipeline(graphics_pipeline, nullptr);
+    disp.destroyRenderPass(render_pass, nullptr);
+
+    vkb::destroy_swapchain(swapchain);
+    vkb::destroy_device(device);
+    vkb::destroy_surface(instance, surface);
+    vkb::destroy_instance(instance);
+    destroy_window_glfw(window);
+}
+
 int main() {
 
     std::cout << "Hello wyre!" << std::endl;
@@ -420,13 +710,7 @@ int main() {
     vkb::DispatchTable disp = device.make_table();
 
     // PICK MSAA SAMPLE COUNT
-    VkPhysicalDeviceProperties phys_props;
-    vkGetPhysicalDeviceProperties(physical_device.physical_device, &phys_props);
-    VkSampleCountFlags sample_counts = phys_props.limits.framebufferColorSampleCounts;
-    VkSampleCountFlagBits msaa = VK_SAMPLE_COUNT_1_BIT;
-    if      (sample_counts & VK_SAMPLE_COUNT_8_BIT) msaa = VK_SAMPLE_COUNT_8_BIT;
-    else if (sample_counts & VK_SAMPLE_COUNT_4_BIT) msaa = VK_SAMPLE_COUNT_4_BIT;
-    else if (sample_counts & VK_SAMPLE_COUNT_2_BIT) msaa = VK_SAMPLE_COUNT_2_BIT;
+    VkSampleCountFlagBits msaa = pick_msaa_sample_count(physical_device);
 
     // CREATE SWAPCHAIN
     vkb::Swapchain swapchain;
@@ -456,135 +740,10 @@ int main() {
     VkDeviceMemory msaa_memory = VK_NULL_HANDLE;
     VkImageView    msaa_view   = VK_NULL_HANDLE;
 
-    auto create_msaa_resources = [&]() -> bool {
-        VkImageCreateInfo img = {};
-        img.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        img.imageType = VK_IMAGE_TYPE_2D;
-        img.format = swapchain.image_format;
-        img.extent = { swapchain.extent.width, swapchain.extent.height, 1 };
-        img.mipLevels = 1;
-        img.arrayLayers = 1;
-        img.samples = msaa;
-        img.tiling = VK_IMAGE_TILING_OPTIMAL;
-        img.usage = VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-        img.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        img.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-
-        if (disp.createImage(&img, nullptr, &msaa_image) != VK_SUCCESS) {
-            std::cerr << "failed to create msaa image\n";
-            return false;
-        }
-
-        VkMemoryRequirements req;
-        disp.getImageMemoryRequirements(msaa_image, &req);
-
-        VkPhysicalDeviceMemoryProperties mem_props;
-        vkGetPhysicalDeviceMemoryProperties(physical_device.physical_device, &mem_props);
-
-        uint32_t type_index = UINT32_MAX;
-        for (uint32_t i = 0; i < mem_props.memoryTypeCount; i++) {
-            if ((req.memoryTypeBits & (1u << i)) &&
-                (mem_props.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
-                type_index = i;
-                break;
-            }
-        }
-        if (type_index == UINT32_MAX) {
-            std::cerr << "no suitable memory type for msaa image\n";
-            return false;
-        }
-
-        VkMemoryAllocateInfo alloc = {};
-        alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        alloc.allocationSize = req.size;
-        alloc.memoryTypeIndex = type_index;
-
-        if (disp.allocateMemory(&alloc, nullptr, &msaa_memory) != VK_SUCCESS) {
-            std::cerr << "failed to allocate msaa memory\n";
-            return false;
-        }
-        disp.bindImageMemory(msaa_image, msaa_memory, 0);
-
-        VkImageViewCreateInfo view = {};
-        view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        view.image = msaa_image;
-        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        view.format = swapchain.image_format;
-        view.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-
-        if (disp.createImageView(&view, nullptr, &msaa_view) != VK_SUCCESS) {
-            std::cerr << "failed to create msaa image view\n";
-            return false;
-        }
-        return true;
-    };
-
-    auto destroy_msaa_resources = [&]() {
-        if (msaa_view)   disp.destroyImageView(msaa_view, nullptr);
-        if (msaa_image)  disp.destroyImage(msaa_image, nullptr);
-        if (msaa_memory) disp.freeMemory(msaa_memory, nullptr);
-        msaa_view = VK_NULL_HANDLE;
-        msaa_image = VK_NULL_HANDLE;
-        msaa_memory = VK_NULL_HANDLE;
-    };
-
     // SWAPCHAIN IMAGE DATA (msaa image, image views, framebuffers, render-finished semaphores)
     std::vector<SwapchainImageData> sc_images;
 
-    auto create_swapchain_image_data = [&]() -> bool {
-        if (!create_msaa_resources()) return false;
-
-        auto images_ret = swapchain.get_images();
-        auto views_ret  = swapchain.get_image_views();
-        if (!images_ret || !views_ret) return false;
-
-        auto& images = images_ret.value();
-        auto& views  = views_ret.value();
-
-        sc_images.resize(images.size());
-        for (size_t i = 0; i < images.size(); i++) {
-            sc_images[i].image = images[i];
-            sc_images[i].view  = views[i];
-
-            // attachment 0 = msaa color, attachment 1 = swapchain image (resolve target)
-            VkImageView attachments[] = { msaa_view, views[i] };
-
-            VkFramebufferCreateInfo fb_info = {};
-            fb_info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-            fb_info.renderPass = render_pass;
-            fb_info.attachmentCount = 2;
-            fb_info.pAttachments = attachments;
-            fb_info.width  = swapchain.extent.width;
-            fb_info.height = swapchain.extent.height;
-            fb_info.layers = 1;
-
-            if (disp.createFramebuffer(&fb_info, nullptr, &sc_images[i].framebuffer) != VK_SUCCESS) {
-                std::cerr << "failed to create framebuffer\n";
-                return false;
-            }
-
-            VkSemaphoreCreateInfo semaphore_info = {};
-            semaphore_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-
-            if (disp.createSemaphore(&semaphore_info, nullptr, &sc_images[i].render_finished) != VK_SUCCESS) {
-                std::cerr << "failed to create render-finished semaphore\n";
-                return false;
-            }
-        }
-        return true;
-    };
-
-    auto destroy_swapchain_image_data = [&]() {
-        for (auto& s : sc_images) {
-            if (s.render_finished) disp.destroySemaphore(s.render_finished, nullptr);
-            if (s.framebuffer)     disp.destroyFramebuffer(s.framebuffer, nullptr);
-            if (s.view)            disp.destroyImageView(s.view, nullptr);
-        }
-        sc_images.clear();
-        destroy_msaa_resources();
-    };
-
-    if (!create_swapchain_image_data()) {
+    if (!create_swapchain_image_data(swapchain, render_pass, msaa, physical_device, disp, msaa_image, msaa_memory, msaa_view, sc_images)) {
         destroy_window_glfw(window);
         return 1;
     }
@@ -595,143 +754,19 @@ int main() {
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
 
-        FrameData& frame = frames[current_frame];
-
-        disp.waitForFences(1, &frame.in_flight, VK_TRUE, UINT64_MAX);
-
-        uint32_t image_index = 0;
-        VkResult result = disp.acquireNextImageKHR(
-            swapchain.swapchain, UINT64_MAX, frame.image_available, VK_NULL_HANDLE, &image_index);
-
-        if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-            if (create_swapchain(device, swapchain, window) != 0) break;
-            continue; // fence not reset yet, so no deadlock
-        } else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
-            std::cerr << "failed to acquire swapchain image\n";
+        int frame_result = draw_frame(disp, swapchain, frames, sc_images, current_frame, gq, pq, render_pass, graphics_pipeline);
+        if (frame_result < 0) {
             break;
         }
-
-        // only reset the fence once we know we'll submit work
-        disp.resetFences(1, &frame.in_flight);
-
-        SwapchainImageData& sc_image = sc_images[image_index];
-
-        // RECORD COMMAND BUFFER
-        disp.resetCommandBuffer(frame.command_buffer, 0);
-
-        VkCommandBufferBeginInfo begin_info = {};
-        begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-        if (disp.beginCommandBuffer(frame.command_buffer, &begin_info) != VK_SUCCESS) {
-            std::cerr << "failed to begin command buffer\n";
-            break;
+        if (frame_result > 0) {
+            if (recreate_swapchain(device, swapchain, window, render_pass, msaa, physical_device, disp, sc_images, msaa_image, msaa_memory, msaa_view) != 0) {
+                break;
+            }
         }
-
-        // one clear value per attachment (index 1, the resolve target, ignores it)
-        VkClearValue clear_values[2] = {};
-        clear_values[0].color = { { 0.0f, 0.0f, 0.0f, 1.0f } };
-
-        VkRenderPassBeginInfo rp_begin = {};
-        rp_begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        rp_begin.renderPass = render_pass;
-        rp_begin.framebuffer = sc_image.framebuffer;
-        rp_begin.renderArea.offset = { 0, 0 };
-        rp_begin.renderArea.extent = swapchain.extent;
-        rp_begin.clearValueCount = 2;
-        rp_begin.pClearValues = clear_values;
-
-        disp.cmdBeginRenderPass(frame.command_buffer, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
-
-        disp.cmdBindPipeline(frame.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, graphics_pipeline);
-
-        // dynamic state: set every frame so it follows the swapchain extent
-        VkViewport dyn_viewport = {};
-        dyn_viewport.x = 0.0f;
-        dyn_viewport.y = 0.0f;
-        dyn_viewport.width  = (float)swapchain.extent.width;
-        dyn_viewport.height = (float)swapchain.extent.height;
-        dyn_viewport.minDepth = 0.0f;
-        dyn_viewport.maxDepth = 1.0f;
-
-        VkRect2D dyn_scissor = {};
-        dyn_scissor.offset = { 0, 0 };
-        dyn_scissor.extent = swapchain.extent;
-
-        disp.cmdSetViewport(frame.command_buffer, 0, 1, &dyn_viewport);
-        disp.cmdSetScissor(frame.command_buffer, 0, 1, &dyn_scissor);
-
-        disp.cmdDraw(frame.command_buffer, 3, 1, 0, 0);
-
-        disp.cmdEndRenderPass(frame.command_buffer);
-
-        if (disp.endCommandBuffer(frame.command_buffer) != VK_SUCCESS) {
-            std::cerr << "failed to record command buffer\n";
-            break;
-        }
-
-        // SUBMIT
-        VkSemaphore wait_semaphores[]      = { frame.image_available };
-        VkPipelineStageFlags wait_stages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
-        VkSemaphore signal_semaphores[]    = { sc_image.render_finished };
-
-        VkSubmitInfo submit_info = {};
-        submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        submit_info.waitSemaphoreCount = 1;
-        submit_info.pWaitSemaphores = wait_semaphores;
-        submit_info.pWaitDstStageMask = wait_stages;
-        submit_info.commandBufferCount = 1;
-        submit_info.pCommandBuffers = &frame.command_buffer;
-        submit_info.signalSemaphoreCount = 1;
-        submit_info.pSignalSemaphores = signal_semaphores;
-
-        if (disp.queueSubmit(gq, 1, &submit_info, frame.in_flight) != VK_SUCCESS) {
-            std::cerr << "failed to submit draw command buffer\n";
-            break;
-        }
-
-        // PRESENT
-        VkSwapchainKHR swapchains[] = { swapchain.swapchain };
-
-        VkPresentInfoKHR present_info = {};
-        present_info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-        present_info.waitSemaphoreCount = 1;
-        present_info.pWaitSemaphores = signal_semaphores;
-        present_info.swapchainCount = 1;
-        present_info.pSwapchains = swapchains;
-        present_info.pImageIndices = &image_index;
-
-        result = disp.queuePresentKHR(pq, &present_info);
-        if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || g_framebuffer_resized) {
-            g_framebuffer_resized = false;
-            if (create_swapchain(device, swapchain, window) != 0) break;
-        } else if (result != VK_SUCCESS) {
-            std::cerr << "failed to present swapchain image\n";
-            break;
-        }
-
-        current_frame = (current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
     }
-
-    disp.deviceWaitIdle();
 
     // CLEANUP
-    destroy_swapchain_image_data(); // also destroys the msaa image, memory and view
-
-    for (auto& frame : frames) {
-        disp.destroySemaphore(frame.image_available, nullptr);
-        disp.destroyFence(frame.in_flight, nullptr);
-    }
-
-    disp.destroyCommandPool(command_pool, nullptr); // also frees the command buffers
-
-    disp.destroyPipeline(graphics_pipeline, nullptr);
-    // disp.destroyPipelineLayout(pipeline_layout, nullptr);
-    disp.destroyRenderPass(render_pass, nullptr);
-
-    vkb::destroy_swapchain(swapchain);
-    vkb::destroy_device(device);
-    vkb::destroy_surface(instance, surface);
-    vkb::destroy_instance(instance);
-    destroy_window_glfw(window);
+    cleanup(device, swapchain, instance, surface, window, disp, frames, command_pool, graphics_pipeline, render_pass, sc_images, msaa_image, msaa_memory, msaa_view);
 
     return 0;
 }
