@@ -19,5 +19,55 @@ Other platforms and hardware haven't been tested.
 | [GLFW](https://www.glfw.org/) | Windowing, input and surface creation |
 | [volk](https://github.com/zeux/volk) | Vulkan meta-loader |
 | [vk-bootstrap](https://github.com/charles-lunarg/vk-bootstrap) | Instance, device and swapchain setup |
+| [VMA](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) | Vulkan memory allocation |
+| [Slang](https://shader-slang.com/) | Shader compilation to SPIR-V |
 
-GLFW, volk and vk-bootstrap are vendored in `deps/`.
+GLFW, volk, vk-bootstrap and VMA are vendored in `deps/`. The Slang `slangc`
+compiler is an external dependency.
+
+## Requirements
+
+- CMake 3.22 or newer
+- A C++20 compiler (Clang is expected)
+- Vulkan SDK (headers and loader)
+- Python 3
+- Slang (`slangc`) on `PATH`, or its location passed to CMake
+
+## Building
+
+```sh
+cmake -S . -B build
+cmake --build build
+```
+
+If `slangc` is not on `PATH`, point CMake at it:
+
+```sh
+cmake -S . -B build -DWYRE_SLANGC=/path/to/slangc
+```
+
+The build emits `compile_commands.json` in the build directory, with a symlink
+at the project root for clangd and other tooling.
+
+## Shaders
+
+Shader sources live in `res/shaders/`. Each `.slang` file is compiled into a
+single SPIR-V module, `<name>.spv`, containing all of its `[shader("...")]`
+entry points. For example, `triangle.slang` produces `triangle.spv` with both
+`vertMain` and `fragMain`.
+
+`compile_shaders.py` can also be run directly:
+
+```sh
+python3 compile_shaders.py
+python3 compile_shaders.py --force
+python3 compile_shaders.py --slangc /path/to/slangc
+```
+
+The CMake `shaders` target invokes the same script automatically.
+
+## Running
+
+```sh
+./build/wyre
+```
