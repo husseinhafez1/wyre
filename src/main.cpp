@@ -537,7 +537,7 @@ void destroy_msaa_resources(VmaAllocator allocator, const vkb::DispatchTable& di
 
 bool create_swapchain_image_data(VmaAllocator allocator, vkb::Swapchain& swapchain, VkRenderPass render_pass, VkSampleCountFlagBits msaa, const vkb::DispatchTable& disp, VkImage& msaa_image, VmaAllocation& msaa_allocation, VkImageView& msaa_view, std::vector<SwapchainImageData>& sc_images) {
     if (!create_msaa_resources(allocator, swapchain, msaa, disp, msaa_image, msaa_allocation, msaa_view)) return false;
-
+    
     auto images_ret = swapchain.get_images();
     auto views_ret  = swapchain.get_image_views();
     if (!images_ret || !views_ret) return false;
