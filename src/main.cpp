@@ -210,10 +210,10 @@ VkSurfaceKHR create_surface_glfw(VkInstance instance, GLFWwindow* window, VkAllo
     return surface;
 }
 
-VkShaderModule createShaderModule(const vkb::DispatchTable& disp, const std::vector<char>& code) {
+[[nodiscard]] VkShaderModule createShaderModule(const vkb::DispatchTable& disp, const std::vector<char>& code) {
     VkShaderModuleCreateInfo create_info = {};
     create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    create_info.codeSize = code.size();
+    create_info.codeSize = code.size() * sizeof(char);
     create_info.pCode = reinterpret_cast<const uint32_t*>(code.data());
 
     VkShaderModule shaderModule;
@@ -288,27 +288,25 @@ VkRenderPass create_render_pass(vkb::Swapchain swapchain, VkSampleCountFlagBits 
 }
 
 VkPipeline create_graphics_pipeline(VkRenderPass render_pass, vkb::Swapchain swapchain, vkb::DispatchTable disp, VkSampleCountFlagBits msaa) {
-    auto vert_code = readFile("res/shaders/triangle.vert.spv");
-    auto frag_code = readFile("res/shaders/triangle.frag.spv");
+    auto shader_code = readFile("res/shaders/triangle.spv");
 
-    VkShaderModule vert_module = createShaderModule(disp, vert_code);
-    VkShaderModule frag_module = createShaderModule(disp, frag_code);
-    if (vert_module == VK_NULL_HANDLE || frag_module == VK_NULL_HANDLE) {
-        std::cerr << "failed to create shader modules\n";
+    VkShaderModule shader_module = createShaderModule(disp, shader_code);
+    if (shader_module == VK_NULL_HANDLE) {
+        std::cerr << "failed to create shader module\n";
         assert(false);
     }
 
     VkPipelineShaderStageCreateInfo vert_stage_info = {};
     vert_stage_info.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     vert_stage_info.stage = VK_SHADER_STAGE_VERTEX_BIT;
-    vert_stage_info.module = vert_module;
-    vert_stage_info.pName = "main";
+    vert_stage_info.module = shader_module;
+    vert_stage_info.pName = "vertMain";
 
     VkPipelineShaderStageCreateInfo frag_stage_info = {};
     frag_stage_info.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     frag_stage_info.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    frag_stage_info.module = frag_module;
-    frag_stage_info.pName = "main";
+    frag_stage_info.module = shader_module;
+    frag_stage_info.pName = "fragMain";
 
     VkPipelineShaderStageCreateInfo shader_stages[] = { vert_stage_info, frag_stage_info };
 
@@ -411,8 +409,7 @@ VkPipeline create_graphics_pipeline(VkRenderPass render_pass, vkb::Swapchain swa
         assert(false);
     }
 
-    disp.destroyShaderModule(frag_module, nullptr);
-    disp.destroyShaderModule(vert_module, nullptr);
+    disp.destroyShaderModule(shader_module, nullptr);
     disp.destroyPipelineLayout(pipeline_layout, nullptr);
 
     return graphics_pipeline;
@@ -537,7 +534,7 @@ void destroy_msaa_resources(VmaAllocator allocator, const vkb::DispatchTable& di
 
 bool create_swapchain_image_data(VmaAllocator allocator, vkb::Swapchain& swapchain, VkRenderPass render_pass, VkSampleCountFlagBits msaa, const vkb::DispatchTable& disp, VkImage& msaa_image, VmaAllocation& msaa_allocation, VkImageView& msaa_view, std::vector<SwapchainImageData>& sc_images) {
     if (!create_msaa_resources(allocator, swapchain, msaa, disp, msaa_image, msaa_allocation, msaa_view)) return false;
-    
+
     auto images_ret = swapchain.get_images();
     auto views_ret  = swapchain.get_image_views();
     if (!images_ret || !views_ret) return false;

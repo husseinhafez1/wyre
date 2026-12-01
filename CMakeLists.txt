@@ -88,53 +88,24 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 
 # ---------------------------------------------------------------------------
-# Shaders: res/shaders/*.{vert,frag,...} -> res/shaders/*.{vert,frag,...}.spv
-# The .spv files are written next to their sources.
+# Shaders: res/shaders/*.slang -> res/shaders/*.spv (one module per source).
+# compile_shaders.py owns the slangc invocation and the incremental checks.
 # ---------------------------------------------------------------------------
-set(WYRE_SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders")
+find_package(Python3 COMPONENTS Interpreter)
+find_program(WYRE_SLANGC NAMES slangc
+    HINTS "$ENV{HOME}/.local/bin" /opt/slang/bin)
 
-# glslc ships with the Vulkan SDK (FindVulkan exposes it); glslangValidator is the fallback.
-find_program(WYRE_GLSLC NAMES glslc HINTS "${Vulkan_GLSLC_EXECUTABLE}")
-if(NOT WYRE_GLSLC AND Vulkan_GLSLC_EXECUTABLE)
-    set(WYRE_GLSLC "${Vulkan_GLSLC_EXECUTABLE}")
-endif()
-find_program(WYRE_GLSLANG NAMES glslangValidator HINTS "${Vulkan_GLSLANG_VALIDATOR_EXECUTABLE}")
-
-file(GLOB WYRE_SHADER_SOURCES CONFIGURE_DEPENDS
-    "${WYRE_SHADER_DIR}/*.vert"
-    "${WYRE_SHADER_DIR}/*.frag"
-    "${WYRE_SHADER_DIR}/*.comp"
-    "${WYRE_SHADER_DIR}/*.geom"
-    "${WYRE_SHADER_DIR}/*.tesc"
-    "${WYRE_SHADER_DIR}/*.tese"
-)
-
-if(NOT WYRE_SHADER_SOURCES)
-    message(WARNING "No shaders found in ${WYRE_SHADER_DIR}")
-elseif(NOT WYRE_GLSLC AND NOT WYRE_GLSLANG)
-    message(WARNING "Neither glslc nor glslangValidator found; shaders will not be compiled.")
-else()
-    set(WYRE_SPV_FILES "")
-    foreach(shader IN LISTS WYRE_SHADER_SOURCES)
-        set(spv "${shader}.spv")
-
-        if(WYRE_GLSLC)
-            set(compile_cmd "${WYRE_GLSLC}" "${shader}" -o "${spv}")
-        else()
-            set(compile_cmd "${WYRE_GLSLANG}" -V "${shader}" -o "${spv}")
-        endif()
-
-        get_filename_component(shader_name "${shader}" NAME)
-        add_custom_command(
-            OUTPUT "${spv}"
-            COMMAND ${compile_cmd}
-            DEPENDS "${shader}"
-            COMMENT "Compiling shader ${shader_name}"
-            VERBATIM
-        )
-        list(APPEND WYRE_SPV_FILES "${spv}")
-    endforeach()
-
-    add_custom_target(shaders ALL DEPENDS ${WYRE_SPV_FILES})
+if(Python3_Interpreter_FOUND AND WYRE_SLANGC)
+    add_custom_target(shaders ALL
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/compile_shaders.py"
+                --slangc "${WYRE_SLANGC}"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        COMMENT "Compiling Slang shaders"
+        VERBATIM
+    )
     add_dependencies(wyre shaders)
+else()
+    message(WARNING
+        "Python3 or slangc not found; shaders will not be compiled automatically. "
+        "Run compile_shaders.py manually or pass -DWYRE_SLANGC=/path/to/slangc.")
 endif()

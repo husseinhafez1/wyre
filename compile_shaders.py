@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Compile the Slang shaders in res/shaders/ to SPIR-V.
+"""Compile the Slang shaders in res/shaders/ to one SPIR-V module each.
 
-Every [shader("stage")] entry point in a .slang file is compiled to
-<name>.<stage>.spv next to the source. For example:
+Every [shader("stage")] entry point in a .slang file is compiled into
+<name>.spv next to the source, with all entry points in the same module.
+For example:
 
-    res/shaders/triangle.slang -> res/shaders/triangle.vert.spv
-                                  res/shaders/triangle.frag.spv
+    res/shaders/triangle.slang -> res/shaders/triangle.spv
+        (contains both vertMain and fragMain)
 
 Usage:
     python compile_shaders.py
@@ -26,24 +27,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 SHADER_DIR = ROOT / "res" / "shaders"
-
-# Slang stage name -> Vulkan/SPIR-V file suffix.
-STAGE_SUFFIX = {
-    "vertex": "vert",
-    "fragment": "frag",
-    "compute": "comp",
-    "geometry": "geom",
-    "hull": "tesc",
-    "domain": "tese",
-    "raygeneration": "rgen",
-    "intersection": "rint",
-    "anyhit": "rahit",
-    "closesthit": "rchit",
-    "miss": "rmiss",
-    "callable": "rcall",
-    "mesh": "mesh",
-    "amplification": "task",
-}
 
 # [shader("vertex")] followed by optional attributes and a function signature.
 # The entry point name is the identifier right before the parameter list.
@@ -105,18 +88,6 @@ def parse_entries(source):
     return entries
 
 
-def output_path(shader, stage, entry, used):
-    suffix = STAGE_SUFFIX.get(stage)
-    if suffix is None:
-        raise ValueError(f"unsupported shader stage '{stage}' in {shader.name}")
-
-    out = shader.with_name(f"{shader.stem}.{suffix}.spv")
-    if out in used:
-        out = shader.with_name(f"{shader.stem}.{entry}.{suffix}.spv")
-    used.add(out)
-    return out
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description="Compile Slang shaders to SPIR-V.")
     parser.add_argument("--slangc", default=None,
@@ -156,35 +127,24 @@ def main() -> int:
                   file=sys.stderr)
             continue
 
-        used = set()
+        out = shader.with_suffix(".spv")
+        if not args.force and out.exists() and out.stat().st_mtime >= shader.stat().st_mtime:
+            print(f"up to date: {out.relative_to(ROOT)}")
+            continue
+
+        cmd = [str(slangc), str(shader), "-target", "spirv"]
         for stage, entry in entries:
-            try:
-                out = output_path(shader, stage, entry, used)
-            except ValueError as exc:
-                print(f"error: {exc}", file=sys.stderr)
-                return 1
+            cmd += ["-entry", entry, "-stage", stage]
+        cmd += ["-o", str(out)]
 
-            if not args.force and out.exists() and out.stat().st_mtime >= shader.stat().st_mtime:
-                print(f"up to date: {out.relative_to(ROOT)}")
-                continue
-
-            cmd = [
-                str(slangc),
-                str(shader),
-                "-target", "spirv",
-                "-entry", entry,
-                "-stage", stage,
-                "-o", str(out),
-            ]
-            if run(cmd) != 0:
-                print(f"error: failed to compile {shader.name} ({stage} {entry})",
-                      file=sys.stderr)
-                return 1
-            if not out.exists():
-                print(f"error: slangc did not produce {out.relative_to(ROOT)}",
-                      file=sys.stderr)
-                return 1
-            compiled.append(out)
+        if run(cmd) != 0:
+            print(f"error: failed to compile {shader.name}", file=sys.stderr)
+            return 1
+        if not out.exists():
+            print(f"error: slangc did not produce {out.relative_to(ROOT)}",
+                  file=sys.stderr)
+            return 1
+        compiled.append(out)
 
     if not compiled:
         if any(SHADER_DIR.glob("*.spv")):
