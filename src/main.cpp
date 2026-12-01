@@ -1,5 +1,6 @@
 #include <cstddef>
 #include <volk.h>
+#include <vulkan/vulkan_core.h>
 
 #if defined(__clang__)
 #pragma clang diagnostic push
@@ -21,6 +22,7 @@
 #include <string>
 #include <stdexcept>
 #include <cstdint>
+#include <algorithm>
 
 #define VK_CHECK(x) \
     do { \
@@ -51,7 +53,8 @@ struct SwapchainImageData {
 
 vkb::Instance create_instance() {
     vkb::InstanceBuilder ib;
-    auto inst_ret = ib.set_app_name("wyre").request_validation_layers().use_default_debug_messenger().build();
+    // TODO: right now validation layers are enabled always need to have it enabled only in debug mode
+    auto inst_ret = ib.set_app_name("wyre").request_validation_layers(true).use_default_debug_messenger().set_minimum_instance_version(VK_API_VERSION_1_4).build();
     assert(inst_ret);
     vkb::Instance instance = inst_ret.value();
     return instance;
@@ -59,7 +62,7 @@ vkb::Instance create_instance() {
 
 vkb::PhysicalDevice create_physical_device(vkb::Instance instance, VkSurfaceKHR surface) {
     vkb::PhysicalDeviceSelector selector {instance};
-    auto phys_ret = selector.set_surface(surface).set_minimum_version(1, 3).prefer_gpu_device_type(vkb::PreferredDeviceType::discrete).allow_any_gpu_device_type(true).select();
+    auto phys_ret = selector.set_surface(surface).set_minimum_version(1, 4).prefer_gpu_device_type(vkb::PreferredDeviceType::discrete).allow_any_gpu_device_type(true).select();
     assert(phys_ret);
 
     vkb::PhysicalDevice physical_device = phys_ret.value();
@@ -76,12 +79,67 @@ vkb::Device create_device(vkb::PhysicalDevice physical_device) {
     return device;
 }
 
+VkExtent2D choose_swap_extent(const VkSurfaceCapabilitiesKHR& capabilities, GLFWwindow* window) {
+    if (capabilities.currentExtent.width != UINT32_MAX) {
+        return capabilities.currentExtent;
+    } else {
+        int width = 0, height = 0;
+        glfwGetFramebufferSize(window, &width, &height);
+
+        VkExtent2D actual_extent = { static_cast<uint32_t>(width), static_cast<uint32_t>(height) };
+        actual_extent.width = std::clamp(actual_extent.width, capabilities.minImageExtent.width, capabilities.maxImageExtent.width);
+        actual_extent.height = std::clamp(actual_extent.height, capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
+
+        return actual_extent;
+    }
+}
+
+uint32_t choose_swap_image_count(const VkSurfaceCapabilitiesKHR& capabilities) {
+    auto min_image_count = std::max(3u, capabilities.minImageCount);
+    if (capabilities.maxImageCount > 0 && min_image_count > capabilities.maxImageCount) {
+        min_image_count = capabilities.maxImageCount;
+    }
+    return min_image_count;
+}
+
 int create_swapchain(vkb::Device device, vkb::Swapchain& swapchain, GLFWwindow* window) {
     int fb_w = 0, fb_h = 0;
     glfwGetFramebufferSize(window, &fb_w, &fb_h);
 
     vkb::SwapchainBuilder swapchain_builder{device};
-    swapchain_builder.set_desired_extent(static_cast<uint32_t>(fb_w), static_cast<uint32_t>(fb_h));
+    uint32_t  format_count = 0;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(device.physical_device, device.surface, &format_count, nullptr);
+    std::vector<VkSurfaceFormatKHR> surface_formats(format_count);
+    if (format_count > 0) {
+        vkGetPhysicalDeviceSurfaceFormatsKHR(device.physical_device, device.surface, &format_count, surface_formats.data());
+    }
+    const auto formatIt = std::ranges::find_if(
+        surface_formats,
+        [](const auto &format) { return format.format == VK_FORMAT_B8G8R8A8_SRGB && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR; });
+
+    if (formatIt == surface_formats.end()) {
+        std::cerr << "VK_FORMAT_B8G8R8A8_SRGB with VK_COLOR_SPACE_SRGB_NONLINEAR_KHR not supported by the surface\n";
+        return -1;
+    }
+
+    uint32_t present_mode_count = 0;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(device.physical_device, device.surface, &present_mode_count, nullptr);
+    std::vector<VkPresentModeKHR> present_modes(present_mode_count);
+    if (present_mode_count > 0) {
+        vkGetPhysicalDeviceSurfacePresentModesKHR(device.physical_device, device.surface, &present_mode_count, present_modes.data());
+    }
+    VkPresentModeKHR present_mode;
+    assert(std::ranges::find(present_modes, VK_PRESENT_MODE_FIFO_KHR) != present_modes.end()); // FIFO is guaranteed to be supported
+    if (std::ranges::find(present_modes, VK_PRESENT_MODE_MAILBOX_KHR) != present_modes.end()) {
+        present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
+    } else {
+        present_mode = VK_PRESENT_MODE_FIFO_KHR;
+    }
+    VkSurfaceCapabilitiesKHR surface_capabilities;
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device.physical_device, device.surface, &surface_capabilities);
+    VkExtent2D swap_extent = choose_swap_extent(surface_capabilities, window);
+    uint32_t swap_image_count = choose_swap_image_count(surface_capabilities);
+    swapchain_builder.set_desired_extent(swap_extent.width, swap_extent.height).set_desired_present_mode(present_mode).set_desired_format({VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR}).set_desired_min_image_count(swap_image_count);
     auto swap_ret = swapchain_builder.set_old_swapchain(swapchain).build();
     assert(swap_ret); // should probably return here and handle it in main to free up the resources
     vkb::destroy_swapchain(swapchain);
@@ -718,8 +776,10 @@ int main() {
 
     // CREATE SWAPCHAIN
     vkb::Swapchain swapchain;
-    create_swapchain(device, swapchain, window); // check if returns 0
-
+    if (create_swapchain(device, swapchain, window) != 0) {
+        destroy_window_glfw(window);
+        return 1;
+    }
 
     // GET QUEUES
     VkQueue gq, pq;
@@ -757,6 +817,10 @@ int main() {
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
+
+        if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
+            glfwSetWindowShouldClose(window, GLFW_TRUE);
+        }
 
         int frame_result = draw_frame(disp, swapchain, frames, sc_images, current_frame, gq, pq, render_pass, graphics_pipeline);
         if (frame_result < 0) {
