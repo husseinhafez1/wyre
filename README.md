@@ -20,9 +20,10 @@ Other platforms and hardware haven't been tested.
 | [volk](https://github.com/zeux/volk) | Vulkan meta-loader |
 | [vk-bootstrap](https://github.com/charles-lunarg/vk-bootstrap) | Instance, device and swapchain setup |
 | [VMA](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) | Vulkan memory allocation |
+| [GLM](https://github.com/g-truc/glm) | Matrix and vector math |
 | [Slang](https://shader-slang.com/) | Shader compilation to SPIR-V |
 
-GLFW, volk, vk-bootstrap and VMA are vendored in `deps/`. The Slang `slangc`
+GLFW, volk, vk-bootstrap, VMA and GLM are vendored in `deps/`. The Slang `slangc`
 compiler is an external dependency.
 
 ## Requirements

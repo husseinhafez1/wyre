@@ -25,6 +25,12 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <chrono>
+
+#define GLM_FORCE_DEPTH_ZERO_TO_ONE
+#define GLM_FORCE_DEFAULT_ALIGNED_GENTYPES
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 
 #define VK_CHECK(x) \
     do { \
@@ -53,8 +59,8 @@ struct SwapchainImageData {
 };
 
 struct Vertex {
-    float pos[2];
-    float color[3];
+    glm::vec2 pos;
+    glm::vec3 color;
 
     static VkVertexInputBindingDescription get_binding_description() {
         VkVertexInputBindingDescription description = {};
@@ -78,6 +84,10 @@ struct Vertex {
     }
 };
 
+static_assert(sizeof(Vertex) == 20);
+static_assert(offsetof(Vertex, pos) == 0);
+static_assert(offsetof(Vertex, color) == 8);
+
 const std::vector<Vertex> vertices = {
     {{-0.5f, -0.5f}, {1.0f, 0.0f, 0.0f}},
     {{0.5f, -0.5f}, {0.0f, 1.0f, 0.0f}},
@@ -88,6 +98,17 @@ const std::vector<Vertex> vertices = {
 const std::vector<uint16_t> indices = {
     0, 1, 2, 2, 3, 0
 };
+
+struct UniformBufferObject {
+    glm::mat4 model;
+    glm::mat4 view;
+    glm::mat4 proj;
+};
+
+static_assert(sizeof(UniformBufferObject) == 192);
+static_assert(offsetof(UniformBufferObject, model) == 0);
+static_assert(offsetof(UniformBufferObject, view) == 64);
+static_assert(offsetof(UniformBufferObject, proj) == 128);
 
 vkb::Instance create_instance() {
     vkb::InstanceBuilder ib;
@@ -271,7 +292,29 @@ VkSurfaceKHR create_surface_glfw(VkInstance instance, GLFWwindow* window, VkAllo
     return shaderModule;
 }
 
-VkPipeline create_graphics_pipeline(vkb::Swapchain swapchain, vkb::DispatchTable disp, VkSampleCountFlagBits msaa) {
+VkDescriptorSetLayout create_descriptor_set_layout(const vkb::DispatchTable& disp) {
+    VkDescriptorSetLayoutBinding ubo_layout_binding = {};
+    ubo_layout_binding.binding = 0;
+    ubo_layout_binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    ubo_layout_binding.descriptorCount = 1;
+    ubo_layout_binding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    ubo_layout_binding.pImmutableSamplers = nullptr;
+
+    VkDescriptorSetLayoutCreateInfo layout_info = {};
+    layout_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    layout_info.bindingCount = 1;
+    layout_info.pBindings = &ubo_layout_binding;
+
+    VkDescriptorSetLayout descriptor_set_layout = VK_NULL_HANDLE;
+    if (disp.createDescriptorSetLayout(&layout_info, nullptr, &descriptor_set_layout) != VK_SUCCESS) {
+        std::cerr << "failed to create descriptor set layout\n";
+        assert(false);
+    }
+
+    return descriptor_set_layout;
+}
+
+VkPipeline create_graphics_pipeline(vkb::Swapchain swapchain, vkb::DispatchTable disp, VkSampleCountFlagBits msaa, VkDescriptorSetLayout descriptor_set_layout, VkPipelineLayout& pipeline_layout) {
     auto shader_code = readFile("res/shaders/triangle.spv");
 
     VkShaderModule shader_module = createShaderModule(disp, shader_code);
@@ -311,9 +354,9 @@ VkPipeline create_graphics_pipeline(vkb::Swapchain swapchain, vkb::DispatchTable
 
     VkViewport viewport = {};
     viewport.x = 0.0f;
-    viewport.y = 0.0f;
+    viewport.y = static_cast<float>(swapchain.extent.height);
     viewport.width = static_cast<float>(swapchain.extent.width);
-    viewport.height = static_cast<float>(swapchain.extent.height);
+    viewport.height = -static_cast<float>(swapchain.extent.height);
     viewport.minDepth = 0.0f;
     viewport.maxDepth = 1.0f;
 
@@ -335,7 +378,7 @@ VkPipeline create_graphics_pipeline(vkb::Swapchain swapchain, vkb::DispatchTable
     rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
     rasterizer.lineWidth = 1.0f;
     rasterizer.cullMode = VK_CULL_MODE_BACK_BIT;
-    rasterizer.frontFace = VK_FRONT_FACE_CLOCKWISE;
+    rasterizer.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     rasterizer.depthBiasEnable = VK_FALSE;
 
     VkPipelineMultisampleStateCreateInfo multisampling = {};
@@ -362,10 +405,10 @@ VkPipeline create_graphics_pipeline(vkb::Swapchain swapchain, vkb::DispatchTable
 
     VkPipelineLayoutCreateInfo pipeline_layout_info = {};
     pipeline_layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    pipeline_layout_info.setLayoutCount = 0;
+    pipeline_layout_info.setLayoutCount = 1;
+    pipeline_layout_info.pSetLayouts = &descriptor_set_layout;
     pipeline_layout_info.pushConstantRangeCount = 0;
 
-    VkPipelineLayout pipeline_layout;
     if (disp.createPipelineLayout(&pipeline_layout_info, nullptr, &pipeline_layout) != VK_SUCCESS) {
         std::cout << "failed to create pipeline layout\n";
         assert(false);
@@ -407,7 +450,6 @@ VkPipeline create_graphics_pipeline(vkb::Swapchain swapchain, vkb::DispatchTable
     }
 
     disp.destroyShaderModule(shader_module, nullptr);
-    disp.destroyPipelineLayout(pipeline_layout, nullptr);
 
     return graphics_pipeline;
 }
@@ -633,6 +675,112 @@ bool create_index_buffer(VmaAllocator allocator, const vkb::DispatchTable& disp,
     return true;
 }
 
+bool create_uniform_buffers(VmaAllocator allocator, std::vector<VkBuffer>& uniform_buffers, std::vector<VmaAllocation>& uniform_buffer_allocations, std::vector<void*>& uniform_buffers_mapped) {
+    VkDeviceSize buffer_size = sizeof(UniformBufferObject);
+
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VmaAllocation allocation = nullptr;
+        VmaAllocationInfo allocation_info = {};
+        VmaAllocationCreateInfo alloc_info = {};
+        alloc_info.usage = VMA_MEMORY_USAGE_AUTO;
+        alloc_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+
+        if (!create_buffer(allocator, buffer_size, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, alloc_info, buffer, allocation, &allocation_info)) {
+            return false;
+        }
+
+        uniform_buffers.push_back(buffer);
+        uniform_buffer_allocations.push_back(allocation);
+        uniform_buffers_mapped.push_back(allocation_info.pMappedData);
+    }
+
+    return true;
+}
+
+void destroy_uniform_buffers(VmaAllocator allocator, std::vector<VkBuffer>& uniform_buffers, std::vector<VmaAllocation>& uniform_buffer_allocations) {
+    for (size_t i = 0; i < uniform_buffers.size(); ++i) {
+        vmaDestroyBuffer(allocator, uniform_buffers[i], uniform_buffer_allocations[i]);
+    }
+    uniform_buffers.clear();
+    uniform_buffer_allocations.clear();
+}
+
+void update_uniform_buffer(uint32_t current_frame, VmaAllocator allocator, const std::vector<VmaAllocation>& uniform_buffer_allocations, const std::vector<void*>& uniform_buffers_mapped, VkExtent2D extent) {
+    if (extent.width == 0 || extent.height == 0) return;
+
+    static auto start_time = std::chrono::high_resolution_clock::now();
+    auto current_time = std::chrono::high_resolution_clock::now();
+    float time = std::chrono::duration<float, std::chrono::seconds::period>(current_time - start_time).count();
+
+    UniformBufferObject ubo{};
+    ubo.model = glm::rotate(glm::mat4(1.0f), time * glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+    ubo.view = glm::lookAt(glm::vec3(2.0f, 2.0f, 2.0f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+    ubo.proj = glm::perspective(glm::radians(45.0f), static_cast<float>(extent.width) / static_cast<float>(extent.height), 0.1f, 10.0f);
+
+    std::memcpy(uniform_buffers_mapped[current_frame], &ubo, sizeof(ubo));
+    if (vmaFlushAllocation(allocator, uniform_buffer_allocations[current_frame], 0, sizeof(ubo)) != VK_SUCCESS) {
+        std::cerr << "failed to flush uniform buffer\n";
+    }
+}
+
+VkDescriptorPool create_descriptor_pool(const vkb::DispatchTable& disp) {
+    VkDescriptorPoolSize pool_size = {};
+    pool_size.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    pool_size.descriptorCount = MAX_FRAMES_IN_FLIGHT;
+
+    VkDescriptorPoolCreateInfo pool_info = {};
+    pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    pool_info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    pool_info.maxSets = MAX_FRAMES_IN_FLIGHT;
+    pool_info.poolSizeCount = 1;
+    pool_info.pPoolSizes = &pool_size;
+
+    VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
+    if (disp.createDescriptorPool(&pool_info, nullptr, &descriptor_pool) != VK_SUCCESS) {
+        std::cerr << "failed to create descriptor pool\n";
+        assert(false);
+    }
+
+    return descriptor_pool;
+}
+
+bool create_descriptor_sets(const vkb::DispatchTable& disp, VkDescriptorPool descriptor_pool, VkDescriptorSetLayout descriptor_set_layout, const std::vector<VkBuffer>& uniform_buffers, std::vector<VkDescriptorSet>& descriptor_sets) {
+    std::vector<VkDescriptorSetLayout> layouts(MAX_FRAMES_IN_FLIGHT, descriptor_set_layout);
+
+    VkDescriptorSetAllocateInfo alloc_info = {};
+    alloc_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    alloc_info.descriptorPool = descriptor_pool;
+    alloc_info.descriptorSetCount = static_cast<uint32_t>(layouts.size());
+    alloc_info.pSetLayouts = layouts.data();
+
+    descriptor_sets.resize(MAX_FRAMES_IN_FLIGHT);
+    if (disp.allocateDescriptorSets(&alloc_info, descriptor_sets.data()) != VK_SUCCESS) {
+        std::cerr << "failed to allocate descriptor sets\n";
+        return false;
+    }
+
+    for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+        VkDescriptorBufferInfo buffer_info = {};
+        buffer_info.buffer = uniform_buffers[i];
+        buffer_info.offset = 0;
+        buffer_info.range = sizeof(UniformBufferObject);
+
+        VkWriteDescriptorSet descriptor_write = {};
+        descriptor_write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        descriptor_write.dstSet = descriptor_sets[i];
+        descriptor_write.dstBinding = 0;
+        descriptor_write.dstArrayElement = 0;
+        descriptor_write.descriptorCount = 1;
+        descriptor_write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        descriptor_write.pBufferInfo = &buffer_info;
+
+        disp.updateDescriptorSets(1, &descriptor_write, 0, nullptr);
+    }
+
+    return true;
+}
+
 VkSampleCountFlagBits pick_msaa_sample_count(vkb::PhysicalDevice physical_device) {
     VkPhysicalDeviceProperties phys_props;
     vkGetPhysicalDeviceProperties(physical_device.physical_device, &phys_props);
@@ -723,7 +871,7 @@ void destroy_swapchain_image_data(VmaAllocator allocator, const vkb::DispatchTab
     destroy_msaa_resources(allocator, disp, msaa_image, msaa_allocation, msaa_view);
 }
 
-int record_command_buffer(const vkb::DispatchTable& disp, VkCommandBuffer command_buffer, VkPipeline graphics_pipeline, VkBuffer vertex_buffer, VkBuffer index_buffer, VkExtent2D extent, std::vector<SwapchainImageData> swapchain_images, VkImage msaa_image, VkImageView msaa_view, uint32_t image_index) {
+int record_command_buffer(const vkb::DispatchTable& disp, VkCommandBuffer command_buffer, VkPipeline graphics_pipeline, VkPipelineLayout pipeline_layout, VkDescriptorSet descriptor_set, VkBuffer vertex_buffer, VkBuffer index_buffer, VkExtent2D extent, std::vector<SwapchainImageData> swapchain_images, VkImage msaa_image, VkImageView msaa_view, uint32_t image_index) {
     VkCommandBufferBeginInfo begin_info = {};
     begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     if (disp.beginCommandBuffer(command_buffer, &begin_info) != VK_SUCCESS) {
@@ -782,12 +930,13 @@ int record_command_buffer(const vkb::DispatchTable& disp, VkCommandBuffer comman
     VkDeviceSize vertex_offsets[] = { 0 };
     disp.cmdBindVertexBuffers(command_buffer, 0, 1, vertex_buffers, vertex_offsets);
     disp.cmdBindIndexBuffer(command_buffer, index_buffer, 0, VK_INDEX_TYPE_UINT16);
+    disp.cmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout, 0, 1, &descriptor_set, 0, nullptr);
 
     VkViewport viewport = {};
     viewport.x = 0.0f;
-    viewport.y = 0.0f;
-    viewport.width = (float)extent.width;
-    viewport.height = (float)extent.height;
+    viewport.y = static_cast<float>(extent.height);
+    viewport.width = static_cast<float>(extent.width);
+    viewport.height = -static_cast<float>(extent.height);
     viewport.minDepth = 0.0f;
     viewport.maxDepth = 1.0f;
     disp.cmdSetViewport(command_buffer, 0, 1, &viewport);
@@ -826,7 +975,7 @@ int record_command_buffer(const vkb::DispatchTable& disp, VkCommandBuffer comman
     return 0;
 }
 
-int draw_frame(const vkb::DispatchTable& disp, vkb::Swapchain& swapchain, std::vector<FrameData>& frames, std::vector<SwapchainImageData>& sc_images, uint32_t& current_frame, VkQueue gq, VkQueue pq, VkPipeline graphics_pipeline, VkBuffer vertex_buffer, VkBuffer index_buffer, VkImage msaa_image, VkImageView msaa_view) {
+int draw_frame(const vkb::DispatchTable& disp, vkb::Swapchain& swapchain, std::vector<FrameData>& frames, std::vector<SwapchainImageData>& sc_images, uint32_t& current_frame, VkQueue gq, VkQueue pq, VkPipeline graphics_pipeline, VkPipelineLayout pipeline_layout, const std::vector<VkDescriptorSet>& descriptor_sets, VkBuffer vertex_buffer, VkBuffer index_buffer, VmaAllocator allocator, const std::vector<VmaAllocation>& uniform_buffer_allocations, const std::vector<void*>& uniform_buffers_mapped, VkImage msaa_image, VkImageView msaa_view) {
     FrameData& frame = frames[current_frame];
 
     auto fence_result = disp.waitForFences(1, &frame.in_flight, VK_TRUE, UINT64_MAX);
@@ -856,8 +1005,10 @@ int draw_frame(const vkb::DispatchTable& disp, vkb::Swapchain& swapchain, std::v
 
     SwapchainImageData& sc_image = sc_images[image_index];
 
+    update_uniform_buffer(current_frame, allocator, uniform_buffer_allocations, uniform_buffers_mapped, swapchain.extent);
+
     disp.resetCommandBuffer(frame.command_buffer, 0);
-    if (record_command_buffer(disp, frame.command_buffer, graphics_pipeline, vertex_buffer, index_buffer, swapchain.extent, sc_images, msaa_image, msaa_view, image_index) != 0) {
+    if (record_command_buffer(disp, frame.command_buffer, graphics_pipeline, pipeline_layout, descriptor_sets[current_frame], vertex_buffer, index_buffer, swapchain.extent, sc_images, msaa_image, msaa_view, image_index) != 0) {
         return -1;
     }
 
@@ -914,7 +1065,7 @@ int recreate_swapchain(VmaAllocator allocator, vkb::Device device, vkb::Swapchai
     return 0;
 }
 
-void cleanup(VmaAllocator allocator, vkb::Device device, vkb::Swapchain& swapchain, vkb::Instance instance, VkSurfaceKHR surface, GLFWwindow* window, const vkb::DispatchTable& disp, std::vector<FrameData>& frames, VkCommandPool command_pool, VkPipeline graphics_pipeline, VkBuffer& vertex_buffer, VmaAllocation& vertex_buffer_allocation, VkBuffer& index_buffer, VmaAllocation& index_buffer_allocation, std::vector<SwapchainImageData>& sc_images, VkImage& msaa_image, VmaAllocation& msaa_allocation, VkImageView& msaa_view) {
+void cleanup(VmaAllocator allocator, vkb::Device device, vkb::Swapchain& swapchain, vkb::Instance instance, VkSurfaceKHR surface, GLFWwindow* window, const vkb::DispatchTable& disp, std::vector<FrameData>& frames, VkCommandPool command_pool, VkPipeline graphics_pipeline, VkDescriptorSetLayout& descriptor_set_layout, VkPipelineLayout& pipeline_layout, VkDescriptorPool& descriptor_pool, VkBuffer& vertex_buffer, VmaAllocation& vertex_buffer_allocation, VkBuffer& index_buffer, VmaAllocation& index_buffer_allocation, std::vector<VkBuffer>& uniform_buffers, std::vector<VmaAllocation>& uniform_buffer_allocations, std::vector<SwapchainImageData>& sc_images, VkImage& msaa_image, VmaAllocation& msaa_allocation, VkImageView& msaa_view) {
     disp.deviceWaitIdle();
 
     destroy_swapchain_image_data(allocator, disp, sc_images, msaa_image, msaa_allocation, msaa_view);
@@ -927,8 +1078,12 @@ void cleanup(VmaAllocator allocator, vkb::Device device, vkb::Swapchain& swapcha
     disp.destroyCommandPool(command_pool, nullptr); // also frees the command buffers
 
     disp.destroyPipeline(graphics_pipeline, nullptr);
+    disp.destroyPipelineLayout(pipeline_layout, nullptr);
+    disp.destroyDescriptorPool(descriptor_pool, nullptr);
+    disp.destroyDescriptorSetLayout(descriptor_set_layout, nullptr);
     destroy_vertex_buffer(allocator, vertex_buffer, vertex_buffer_allocation);
     destroy_index_buffer(allocator, index_buffer, index_buffer_allocation);
+    destroy_uniform_buffers(allocator, uniform_buffers, uniform_buffer_allocations);
 
     vkb::destroy_swapchain(swapchain);
     vmaDestroyAllocator(allocator);
@@ -980,8 +1135,12 @@ int main() {
     VkQueue gq, pq;
     get_queues(device, gq, pq); // check if returns 0
 
+    // CREATE DESCRIPTOR SET LAYOUT
+    VkDescriptorSetLayout descriptor_set_layout = create_descriptor_set_layout(disp);
+
     // CREATE GRAPHICS PIPELINE
-    VkPipeline graphics_pipeline = create_graphics_pipeline(swapchain, disp, msaa);
+    VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
+    VkPipeline graphics_pipeline = create_graphics_pipeline(swapchain, disp, msaa, descriptor_set_layout, pipeline_layout);
 
     // CREATE COMMAND POOL
     VkCommandPool command_pool = create_command_pool(device, disp);
@@ -997,6 +1156,23 @@ int main() {
     VkBuffer index_buffer = VK_NULL_HANDLE;
     VmaAllocation index_buffer_allocation = nullptr;
     if (!create_index_buffer(allocator, disp, command_pool, gq, indices, index_buffer, index_buffer_allocation)) {
+        assert(false);
+    }
+
+    // CREATE UNIFORM BUFFERS (one per frame in flight, persistently mapped)
+    std::vector<VkBuffer> uniform_buffers;
+    std::vector<VmaAllocation> uniform_buffer_allocations;
+    std::vector<void*> uniform_buffers_mapped;
+    if (!create_uniform_buffers(allocator, uniform_buffers, uniform_buffer_allocations, uniform_buffers_mapped)) {
+        assert(false);
+    }
+
+    // CREATE DESCRIPTOR POOL
+    VkDescriptorPool descriptor_pool = create_descriptor_pool(disp);
+
+    // ALLOCATE AND UPDATE DESCRIPTOR SETS
+    std::vector<VkDescriptorSet> descriptor_sets;
+    if (!create_descriptor_sets(disp, descriptor_pool, descriptor_set_layout, uniform_buffers, descriptor_sets)) {
         assert(false);
     }
 
@@ -1028,7 +1204,7 @@ int main() {
             glfwSetWindowShouldClose(window, GLFW_TRUE);
         }
 
-        int frame_result = draw_frame(disp, swapchain, frames, sc_images, current_frame, gq, pq, graphics_pipeline, vertex_buffer, index_buffer, msaa_image, msaa_view);
+        int frame_result = draw_frame(disp, swapchain, frames, sc_images, current_frame, gq, pq, graphics_pipeline, pipeline_layout, descriptor_sets, vertex_buffer, index_buffer, allocator, uniform_buffer_allocations, uniform_buffers_mapped, msaa_image, msaa_view);
         if (frame_result < 0) {
             break;
         }
@@ -1043,7 +1219,7 @@ int main() {
     disp.deviceWaitIdle();
 
     // CLEANUP
-    cleanup(allocator, device, swapchain, instance, surface, window, disp, frames, command_pool, graphics_pipeline, vertex_buffer, vertex_buffer_allocation, index_buffer, index_buffer_allocation, sc_images, msaa_image, msaa_allocation, msaa_view);
+    cleanup(allocator, device, swapchain, instance, surface, window, disp, frames, command_pool, graphics_pipeline, descriptor_set_layout, pipeline_layout, descriptor_pool, vertex_buffer, vertex_buffer_allocation, index_buffer, index_buffer_allocation, uniform_buffers, uniform_buffer_allocations, sc_images, msaa_image, msaa_allocation, msaa_view);
 
     return 0;
 }

@@ -40,6 +40,12 @@ add_subdirectory(deps/vk-bootstrap EXCLUDE_FROM_ALL)
 set(VMA_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
 add_subdirectory(deps/vulkan-memory-allocator EXCLUDE_FROM_ALL)
 
+# Vendored GLM (deps/glm)
+set(GLM_BUILD_LIBRARY OFF CACHE BOOL "" FORCE)
+set(GLM_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GLM_BUILD_INSTALL OFF CACHE BOOL "" FORCE)
+add_subdirectory(deps/glm EXCLUDE_FROM_ALL)
+
 # All sources and headers live under src/
 file(GLOB_RECURSE WYRE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
@@ -70,6 +76,7 @@ target_link_libraries(wyre PRIVATE
     vk-bootstrap::vk-bootstrap
     Vulkan::Vulkan
     GPUOpen::VulkanMemoryAllocator
+    glm::glm
 )
 
 # VMA is used together with volk: it gets all Vulkan entry points from
