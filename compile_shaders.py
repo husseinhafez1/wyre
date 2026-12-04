@@ -97,13 +97,6 @@ def main() -> int:
     args = parser.parse_args()
 
     slangc = find_slangc(args.slangc)
-    if slangc is None:
-        print(
-            "error: slangc not found. Install the Slang SDK, put slangc on PATH, "
-            "or pass --slangc /path/to/slangc (you can also set $SLANGC).",
-            file=sys.stderr,
-        )
-        return 1
 
     if not SHADER_DIR.is_dir():
         print(f"error: shader directory not found: {SHADER_DIR}", file=sys.stderr)
@@ -114,12 +107,7 @@ def main() -> int:
         print(f"error: no .slang files found in {SHADER_DIR}", file=sys.stderr)
         return 1
 
-    if args.force:
-        for spv in SHADER_DIR.glob("*.spv"):
-            print(f"removing {spv.relative_to(ROOT)}")
-            spv.unlink()
-
-    compiled = []
+    pending = []
     for shader in shaders:
         entries = parse_entries(shader.read_text(encoding="utf-8"))
         if not entries:
@@ -132,6 +120,23 @@ def main() -> int:
             print(f"up to date: {out.relative_to(ROOT)}")
             continue
 
+        pending.append((shader, entries, out))
+
+    if pending and slangc is None:
+        print(
+            "error: slangc not found. Install the Slang SDK, put slangc on PATH, "
+            "or pass --slangc /path/to/slangc (you can also set $SLANGC).",
+            file=sys.stderr,
+        )
+        return 1
+
+    if args.force and pending:
+        for spv in SHADER_DIR.glob("*.spv"):
+            print(f"removing {spv.relative_to(ROOT)}")
+            spv.unlink()
+
+    compiled = []
+    for shader, entries, out in pending:
         cmd = [str(slangc), str(shader), "-target", "spirv"]
         for stage, entry in entries:
             cmd += ["-entry", entry, "-stage", stage]

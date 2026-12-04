@@ -92,8 +92,15 @@ endif()
 # compile_shaders.py owns the slangc invocation and the incremental checks.
 # ---------------------------------------------------------------------------
 find_package(Python3 COMPONENTS Interpreter)
+
+# Ignore a stale cached path (for example, one pointing into /tmp).
+if(WYRE_SLANGC AND NOT EXISTS "${WYRE_SLANGC}")
+    message(WARNING "WYRE_SLANGC='${WYRE_SLANGC}' does not exist; searching for slangc again")
+    unset(WYRE_SLANGC CACHE)
+endif()
+
 find_program(WYRE_SLANGC NAMES slangc
-    HINTS "$ENV{HOME}/.local/bin" /opt/slang/bin)
+    HINTS "$ENV{HOME}/.local/bin" "$ENV{HOME}/.local/opt/slang/bin" /opt/slang/bin)
 
 if(Python3_Interpreter_FOUND AND WYRE_SLANGC)
     add_custom_target(shaders ALL

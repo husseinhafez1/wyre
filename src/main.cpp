@@ -620,7 +620,12 @@ int record_command_buffer(const vkb::DispatchTable& disp, VkCommandBuffer comman
 int draw_frame(const vkb::DispatchTable& disp, vkb::Swapchain& swapchain, std::vector<FrameData>& frames, std::vector<SwapchainImageData>& sc_images, uint32_t& current_frame, VkQueue gq, VkQueue pq, VkPipeline graphics_pipeline, VkImage msaa_image, VkImageView msaa_view) {
     FrameData& frame = frames[current_frame];
 
-    disp.waitForFences(1, &frame.in_flight, VK_TRUE, UINT64_MAX);
+    auto fence_result = disp.waitForFences(1, &frame.in_flight, VK_TRUE, UINT64_MAX);
+    if (fence_result != VK_SUCCESS) {
+        std::cerr << "failed to wait for fence\n";
+        return -1;
+    }
+    disp.resetFences(1, &frame.in_flight);
 
     uint32_t image_index = 0;
     VkResult result = disp.acquireNextImageKHR(
@@ -634,7 +639,11 @@ int draw_frame(const vkb::DispatchTable& disp, vkb::Swapchain& swapchain, std::v
     }
 
     // only reset the fence once we know we'll submit work
-    disp.resetFences(1, &frame.in_flight);
+    auto reset_result = disp.resetFences(1, &frame.in_flight);
+    if (reset_result != VK_SUCCESS) {
+        std::cerr << "failed to reset fence\n";
+        return -1;
+    }
 
     SwapchainImageData& sc_image = sc_images[image_index];
 
@@ -804,6 +813,9 @@ int main() {
             }
         }
     }
+
+    // Wait for the device to finish all operations before cleanup
+    disp.deviceWaitIdle();
 
     // CLEANUP
     cleanup(allocator, device, swapchain, instance, surface, window, disp, frames, command_pool, graphics_pipeline, sc_images, msaa_image, msaa_allocation, msaa_view);

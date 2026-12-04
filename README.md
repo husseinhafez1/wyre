@@ -46,6 +46,14 @@ If `slangc` is not on `PATH`, point CMake at it:
 cmake -S . -B build -DWYRE_SLANGC=/path/to/slangc
 ```
 
+CMake also searches `~/.local/bin`, `~/.local/opt/slang/bin`, and
+`/opt/slang/bin`. A cached `WYRE_SLANGC` path that no longer exists is ignored
+and searched again, so moving the Slang SDK does not require deleting the build
+directory.
+
+If `slangc` is unavailable, the build still succeeds as long as the `.spv`
+files are already up to date.
+
 The build emits `compile_commands.json` in the build directory, with a symlink
 at the project root for clangd and other tooling.
 
