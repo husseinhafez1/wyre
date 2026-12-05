@@ -14,6 +14,15 @@ if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(WARNING "wyre is built with Clang; detected CXX ${CMAKE_CXX_COMPILER_ID}.")
 endif()
 
+# Vulkan validation layers: on by default, off for Release/MinSizeRel builds.
+# Override with -DWYRE_ENABLE_VALIDATION=ON/OFF.
+if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
+    set(WYRE_VALIDATION_DEFAULT OFF)
+else()
+    set(WYRE_VALIDATION_DEFAULT ON)
+endif()
+option(WYRE_ENABLE_VALIDATION "Enable Vulkan validation layers" ${WYRE_VALIDATION_DEFAULT})
+
 # Vendored GLFW (deps/glfw)
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -46,7 +55,8 @@ set(GLM_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(GLM_BUILD_INSTALL OFF CACHE BOOL "" FORCE)
 add_subdirectory(deps/glm EXCLUDE_FROM_ALL)
 
-# All sources and headers live under src/
+# All sources and headers live under src/ (main.cpp, vkutils.cpp/.h, utils.*,
+# and the third-party implementation files are all picked up by the globs).
 file(GLOB_RECURSE WYRE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cc"
@@ -69,6 +79,7 @@ add_executable(wyre ${WYRE_SOURCES} ${WYRE_HEADERS})
 target_include_directories(wyre PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/deps/stb"
+    "${CMAKE_CURRENT_SOURCE_DIR}/deps/tinyobjloader"
     ${Vulkan_INCLUDE_DIRS}
 )
 target_link_libraries(wyre PRIVATE
@@ -87,13 +98,19 @@ target_compile_definitions(wyre PRIVATE
     VMA_DYNAMIC_VULKAN_FUNCTIONS=0
 )
 
+if(WYRE_ENABLE_VALIDATION)
+    target_compile_definitions(wyre PRIVATE WYRE_ENABLE_VALIDATION=1)
+endif()
+message(STATUS "Vulkan validation layers: ${WYRE_ENABLE_VALIDATION}")
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(wyre PRIVATE -Wall -Wextra -Wpedantic)
 
-    # VMA and stb implementations are third-party; don't drown the build in their warnings.
+    # Third-party implementations; don't drown the build in their warnings.
     set_source_files_properties(
         "${CMAKE_CURRENT_SOURCE_DIR}/src/vma.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/stb_image.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tiny_obj_loader.cpp"
         PROPERTIES COMPILE_OPTIONS "-w"
     )
 endif()

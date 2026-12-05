@@ -68,3 +68,7 @@ Testing/
 .cache/
 .vscode
 .clangd
+
+# 3D model assets (OBJ files, not compiler object files)
+!res/models/
+!res/models/*.obj

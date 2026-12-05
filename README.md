@@ -22,10 +22,11 @@ Other platforms and hardware haven't been tested.
 | [VMA](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) | Vulkan memory allocation |
 | [GLM](https://github.com/g-truc/glm) | Matrix and vector math |
 | [stb](https://github.com/nothings/stb) | Image loading |
+| [tinyobjloader](https://github.com/tinyobjloader/tinyobjloader) | OBJ model loading |
 | [Slang](https://shader-slang.com/) | Shader compilation to SPIR-V |
 
-GLFW, volk, vk-bootstrap, VMA, GLM and stb are vendored in `deps/`. The Slang
-`slangc` compiler is an external dependency.
+GLFW, volk, vk-bootstrap, VMA, GLM, stb and tinyobjloader are vendored in
+`deps/`. The Slang `slangc` compiler is an external dependency.
 
 ## Requirements
 
