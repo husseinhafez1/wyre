@@ -21,10 +21,11 @@ Other platforms and hardware haven't been tested.
 | [vk-bootstrap](https://github.com/charles-lunarg/vk-bootstrap) | Instance, device and swapchain setup |
 | [VMA](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) | Vulkan memory allocation |
 | [GLM](https://github.com/g-truc/glm) | Matrix and vector math |
+| [stb](https://github.com/nothings/stb) | Image loading |
 | [Slang](https://shader-slang.com/) | Shader compilation to SPIR-V |
 
-GLFW, volk, vk-bootstrap, VMA and GLM are vendored in `deps/`. The Slang `slangc`
-compiler is an external dependency.
+GLFW, volk, vk-bootstrap, VMA, GLM and stb are vendored in `deps/`. The Slang
+`slangc` compiler is an external dependency.
 
 ## Requirements
 

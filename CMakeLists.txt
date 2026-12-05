@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.22)
 project(wyre LANGUAGES C CXX)
 
 # Emit compile_commands.json so clangd/IDEs can resolve the include paths
-# (src/, deps/glfw, deps/volk, deps/vk-bootstrap) and stop showing false errors.
+# (src/, deps/) and stop showing false errors.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -68,6 +68,7 @@ add_executable(wyre ${WYRE_SOURCES} ${WYRE_HEADERS})
 
 target_include_directories(wyre PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/deps/stb"
     ${Vulkan_INCLUDE_DIRS}
 )
 target_link_libraries(wyre PRIVATE
@@ -89,9 +90,12 @@ target_compile_definitions(wyre PRIVATE
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(wyre PRIVATE -Wall -Wextra -Wpedantic)
 
-    # VMA's implementation is third-party; don't drown the build in its warnings.
-    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/vma.cpp"
-        PROPERTIES COMPILE_OPTIONS "-w")
+    # VMA and stb implementations are third-party; don't drown the build in their warnings.
+    set_source_files_properties(
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/vma.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/stb_image.cpp"
+        PROPERTIES COMPILE_OPTIONS "-w"
+    )
 endif()
 
 # ---------------------------------------------------------------------------

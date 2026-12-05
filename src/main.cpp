@@ -27,6 +27,8 @@
 #include <cstring>
 #include <chrono>
 
+#include <stb_image.h>
+
 #define GLM_FORCE_DEPTH_ZERO_TO_ONE
 #define GLM_FORCE_DEFAULT_ALIGNED_GENTYPES
 #include <glm/glm.hpp>
@@ -61,6 +63,7 @@ struct SwapchainImageData {
 struct Vertex {
     glm::vec2 pos;
     glm::vec3 color;
+    glm::vec2 texCoord;
 
     static VkVertexInputBindingDescription get_binding_description() {
         VkVertexInputBindingDescription description = {};
@@ -70,8 +73,8 @@ struct Vertex {
         return description;
     }
 
-    static std::array<VkVertexInputAttributeDescription, 2> get_attribute_descriptions() {
-        std::array<VkVertexInputAttributeDescription, 2> descriptions = {};
+    static std::array<VkVertexInputAttributeDescription, 3> get_attribute_descriptions() {
+        std::array<VkVertexInputAttributeDescription, 3> descriptions = {};
         descriptions[0].location = 0;
         descriptions[0].binding = 0;
         descriptions[0].format = VK_FORMAT_R32G32_SFLOAT;
@@ -80,24 +83,31 @@ struct Vertex {
         descriptions[1].binding = 0;
         descriptions[1].format = VK_FORMAT_R32G32B32_SFLOAT;
         descriptions[1].offset = offsetof(Vertex, color);
+        descriptions[2].location = 2;
+        descriptions[2].binding = 0;
+        descriptions[2].format = VK_FORMAT_R32G32_SFLOAT;
+        descriptions[2].offset = offsetof(Vertex, texCoord);
         return descriptions;
     }
 };
 
-static_assert(sizeof(Vertex) == 20);
+static_assert(sizeof(Vertex) == 28);
 static_assert(offsetof(Vertex, pos) == 0);
 static_assert(offsetof(Vertex, color) == 8);
+static_assert(offsetof(Vertex, texCoord) == 20);
 
 const std::vector<Vertex> vertices = {
-    {{-0.5f, -0.5f}, {1.0f, 0.0f, 0.0f}},
-    {{0.5f, -0.5f}, {0.0f, 1.0f, 0.0f}},
-    {{0.5f, 0.5f}, {0.0f, 0.0f, 1.0f}},
-    {{-0.5f, 0.5f}, {1.0f, 1.0f, 1.0f}}
+    {{-0.5f, -0.5f}, {1.0f, 0.0f, 0.0f}, {1.0f, 0.0f}},
+    {{0.5f, -0.5f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f}},
+    {{0.5f, 0.5f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f}},
+    {{-0.5f, 0.5f}, {1.0f, 1.0f, 1.0f}, {1.0f, 1.0f}}
 };
 
 const std::vector<uint16_t> indices = {
     0, 1, 2, 2, 3, 0
 };
+
+constexpr VkFormat TEXTURE_FORMAT = VK_FORMAT_R8G8B8A8_SRGB;
 
 struct UniformBufferObject {
     glm::mat4 model;
@@ -120,6 +130,9 @@ vkb::Instance create_instance() {
 }
 
 vkb::PhysicalDevice create_physical_device(vkb::Instance instance, VkSurfaceKHR surface) {
+    VkPhysicalDeviceFeatures features = {};
+    features.samplerAnisotropy = VK_TRUE;
+
     VkPhysicalDeviceVulkan11Features features_11 = {};
     features_11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
     features_11.shaderDrawParameters = VK_TRUE;
@@ -130,7 +143,7 @@ vkb::PhysicalDevice create_physical_device(vkb::Instance instance, VkSurfaceKHR 
     features_13.synchronization2 = VK_TRUE;
 
     vkb::PhysicalDeviceSelector selector {instance};
-    auto phys_ret = selector.set_surface(surface).set_minimum_version(1, 4).prefer_gpu_device_type(vkb::PreferredDeviceType::discrete).allow_any_gpu_device_type(true).set_required_features_11(features_11).set_required_features_13(features_13).select();
+    auto phys_ret = selector.set_surface(surface).set_minimum_version(1, 4).prefer_gpu_device_type(vkb::PreferredDeviceType::discrete).allow_any_gpu_device_type(true).set_required_features(features).set_required_features_11(features_11).set_required_features_13(features_13).select();
     assert(phys_ret);
 
     vkb::PhysicalDevice physical_device = phys_ret.value();
@@ -293,17 +306,24 @@ VkSurfaceKHR create_surface_glfw(VkInstance instance, GLFWwindow* window, VkAllo
 }
 
 VkDescriptorSetLayout create_descriptor_set_layout(const vkb::DispatchTable& disp) {
-    VkDescriptorSetLayoutBinding ubo_layout_binding = {};
-    ubo_layout_binding.binding = 0;
-    ubo_layout_binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    ubo_layout_binding.descriptorCount = 1;
-    ubo_layout_binding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-    ubo_layout_binding.pImmutableSamplers = nullptr;
+    std::array<VkDescriptorSetLayoutBinding, 2> bindings = {};
+
+    bindings[0].binding = 0;
+    bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    bindings[0].descriptorCount = 1;
+    bindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    bindings[0].pImmutableSamplers = nullptr;
+
+    bindings[1].binding = 1;
+    bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[1].descriptorCount = 1;
+    bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[1].pImmutableSamplers = nullptr;
 
     VkDescriptorSetLayoutCreateInfo layout_info = {};
     layout_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    layout_info.bindingCount = 1;
-    layout_info.pBindings = &ubo_layout_binding;
+    layout_info.bindingCount = static_cast<uint32_t>(bindings.size());
+    layout_info.pBindings = bindings.data();
 
     VkDescriptorSetLayout descriptor_set_layout = VK_NULL_HANDLE;
     if (disp.createDescriptorSetLayout(&layout_info, nullptr, &descriptor_set_layout) != VK_SUCCESS) {
@@ -531,6 +551,57 @@ bool create_buffer(VmaAllocator allocator, VkDeviceSize size, VkBufferUsageFlags
     return true;
 }
 
+bool create_image(VmaAllocator allocator, uint32_t width, uint32_t height, VkFormat format, VkImageTiling tiling, VkImageUsageFlags usage, VkImage& image, VmaAllocation& allocation) {
+    VkImageCreateInfo image_info = {};
+    image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    image_info.imageType = VK_IMAGE_TYPE_2D;
+    image_info.format = format;
+    image_info.extent = { width, height, 1 };
+    image_info.mipLevels = 1;
+    image_info.arrayLayers = 1;
+    image_info.samples = VK_SAMPLE_COUNT_1_BIT;
+    image_info.tiling = tiling;
+    image_info.usage = usage;
+    image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    VmaAllocationCreateInfo alloc_info = {};
+    alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+
+    if (vmaCreateImage(allocator, &image_info, &alloc_info, &image, &allocation, nullptr) != VK_SUCCESS) {
+        std::cerr << "failed to create image\n";
+        return false;
+    }
+
+    return true;
+}
+
+bool create_image_view(const vkb::DispatchTable& disp, VkImage image, VkFormat format, VkImageView& image_view) {
+    VkImageViewCreateInfo view_info = {};
+    view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    view_info.image = image;
+    view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view_info.format = format;
+    view_info.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+    if (disp.createImageView(&view_info, nullptr, &image_view) != VK_SUCCESS) {
+        std::cerr << "failed to create image view\n";
+        return false;
+    }
+
+    return true;
+}
+
+bool create_texture_image_view(const vkb::DispatchTable& disp, VkImage texture_image, VkImageView& texture_image_view) {
+    return create_image_view(disp, texture_image, TEXTURE_FORMAT, texture_image_view);
+}
+
+void destroy_texture_image(VmaAllocator allocator, VkImage& texture_image, VmaAllocation& texture_image_allocation) {
+    if (texture_image) vmaDestroyImage(allocator, texture_image, texture_image_allocation);
+    texture_image = VK_NULL_HANDLE;
+    texture_image_allocation = nullptr;
+}
+
 void destroy_vertex_buffer(VmaAllocator allocator, VkBuffer& vertex_buffer, VmaAllocation& vertex_buffer_allocation) {
     if (vertex_buffer) vmaDestroyBuffer(allocator, vertex_buffer, vertex_buffer_allocation);
     vertex_buffer = VK_NULL_HANDLE;
@@ -543,16 +614,16 @@ void destroy_index_buffer(VmaAllocator allocator, VkBuffer& index_buffer, VmaAll
     index_buffer_allocation = nullptr;
 }
 
-bool copy_buffer(const vkb::DispatchTable& disp, VkCommandPool command_pool, VkQueue graphics_queue, VkBuffer src_buffer, VkBuffer dst_buffer, VkDeviceSize size) {
+bool begin_single_time_commands(const vkb::DispatchTable& disp, VkCommandPool command_pool, VkCommandBuffer& command_buffer) {
     VkCommandBufferAllocateInfo alloc_info = {};
     alloc_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     alloc_info.commandPool = command_pool;
     alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     alloc_info.commandBufferCount = 1;
 
-    VkCommandBuffer command_buffer;
     if (disp.allocateCommandBuffers(&alloc_info, &command_buffer) != VK_SUCCESS) {
-        std::cerr << "failed to allocate copy command buffer\n";
+        std::cerr << "failed to allocate single-time command buffer\n";
+        command_buffer = VK_NULL_HANDLE;
         return false;
     }
 
@@ -560,19 +631,18 @@ bool copy_buffer(const vkb::DispatchTable& disp, VkCommandPool command_pool, VkQ
     begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (disp.beginCommandBuffer(command_buffer, &begin_info) != VK_SUCCESS) {
-        std::cerr << "failed to begin copy command buffer\n";
+        std::cerr << "failed to begin single-time command buffer\n";
         disp.freeCommandBuffers(command_pool, 1, &command_buffer);
+        command_buffer = VK_NULL_HANDLE;
         return false;
     }
 
-    VkBufferCopy copy_region = {};
-    copy_region.srcOffset = 0;
-    copy_region.dstOffset = 0;
-    copy_region.size = size;
-    disp.cmdCopyBuffer(command_buffer, src_buffer, dst_buffer, 1, &copy_region);
+    return true;
+}
 
+bool end_single_time_commands(const vkb::DispatchTable& disp, VkCommandPool command_pool, VkQueue graphics_queue, VkCommandBuffer command_buffer) {
     if (disp.endCommandBuffer(command_buffer) != VK_SUCCESS) {
-        std::cerr << "failed to record copy command buffer\n";
+        std::cerr << "failed to record single-time command buffer\n";
         disp.freeCommandBuffers(command_pool, 1, &command_buffer);
         return false;
     }
@@ -582,19 +652,189 @@ bool copy_buffer(const vkb::DispatchTable& disp, VkCommandPool command_pool, VkQ
     submit_info.commandBufferCount = 1;
     submit_info.pCommandBuffers = &command_buffer;
     if (disp.queueSubmit(graphics_queue, 1, &submit_info, VK_NULL_HANDLE) != VK_SUCCESS) {
-        std::cerr << "failed to submit copy command buffer\n";
+        std::cerr << "failed to submit single-time command buffer\n";
         disp.freeCommandBuffers(command_pool, 1, &command_buffer);
         return false;
     }
 
     if (disp.queueWaitIdle(graphics_queue) != VK_SUCCESS) {
-        std::cerr << "failed to wait for buffer copy\n";
+        std::cerr << "failed to wait for single-time command buffer\n";
         disp.freeCommandBuffers(command_pool, 1, &command_buffer);
         return false;
     }
 
     disp.freeCommandBuffers(command_pool, 1, &command_buffer);
     return true;
+}
+
+void abort_single_time_commands(const vkb::DispatchTable& disp, VkCommandPool command_pool, VkCommandBuffer& command_buffer) {
+    if (command_buffer == VK_NULL_HANDLE) return;
+    disp.endCommandBuffer(command_buffer);
+    disp.freeCommandBuffers(command_pool, 1, &command_buffer);
+    command_buffer = VK_NULL_HANDLE;
+}
+
+bool transition_image_layout(const vkb::DispatchTable& disp, VkCommandBuffer command_buffer, VkImage image, VkImageLayout old_layout, VkImageLayout new_layout) {
+    VkImageMemoryBarrier2 barrier = {};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+    barrier.oldLayout = old_layout;
+    barrier.newLayout = new_layout;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = image;
+    barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+    if (old_layout == VK_IMAGE_LAYOUT_UNDEFINED && new_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+        barrier.srcAccessMask = VK_ACCESS_2_NONE;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    } else if (old_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && new_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
+    } else {
+        std::cerr << "unsupported layout transition\n";
+        return false;
+    }
+
+    VkDependencyInfo dependency_info = {};
+    dependency_info.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dependency_info.imageMemoryBarrierCount = 1;
+    dependency_info.pImageMemoryBarriers = &barrier;
+
+    disp.cmdPipelineBarrier2(command_buffer, &dependency_info);
+    return true;
+}
+
+void copy_buffer_to_image(const vkb::DispatchTable& disp, VkCommandBuffer command_buffer, VkBuffer buffer, VkImage image, uint32_t width, uint32_t height) {
+    VkBufferImageCopy region = {};
+    region.bufferOffset = 0;
+    region.bufferRowLength = 0;
+    region.bufferImageHeight = 0;
+    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.imageSubresource.mipLevel = 0;
+    region.imageSubresource.baseArrayLayer = 0;
+    region.imageSubresource.layerCount = 1;
+    region.imageOffset = { 0, 0, 0 };
+    region.imageExtent = { width, height, 1 };
+
+    disp.cmdCopyBufferToImage(command_buffer, buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+}
+
+bool copy_buffer(const vkb::DispatchTable& disp, VkCommandPool command_pool, VkQueue graphics_queue, VkBuffer src_buffer, VkBuffer dst_buffer, VkDeviceSize size) {
+    VkCommandBuffer command_buffer = VK_NULL_HANDLE;
+    if (!begin_single_time_commands(disp, command_pool, command_buffer)) {
+        return false;
+    }
+
+    VkBufferCopy copy_region = {};
+    copy_region.srcOffset = 0;
+    copy_region.dstOffset = 0;
+    copy_region.size = size;
+    disp.cmdCopyBuffer(command_buffer, src_buffer, dst_buffer, 1, &copy_region);
+
+    return end_single_time_commands(disp, command_pool, graphics_queue, command_buffer);
+}
+
+bool create_texture_image(VmaAllocator allocator, const vkb::DispatchTable& disp, VkCommandPool command_pool, VkQueue graphics_queue, const char* path, VkImage& texture_image, VmaAllocation& texture_image_allocation) {
+    int tex_width = 0;
+    int tex_height = 0;
+    int tex_channels = 0;
+    stbi_uc* pixels = stbi_load(path, &tex_width, &tex_height, &tex_channels, STBI_rgb_alpha);
+    if (pixels == nullptr) {
+        std::cerr << "failed to load texture image: " << path << "\n";
+        return false;
+    }
+
+    VkDeviceSize image_size = static_cast<VkDeviceSize>(tex_width) * static_cast<VkDeviceSize>(tex_height) * 4;
+
+    VkBuffer staging_buffer = VK_NULL_HANDLE;
+    VmaAllocation staging_allocation = nullptr;
+    VmaAllocationInfo staging_info = {};
+    VmaAllocationCreateInfo staging_alloc_info = {};
+    staging_alloc_info.usage = VMA_MEMORY_USAGE_AUTO;
+    staging_alloc_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+
+    if (!create_buffer(allocator, image_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, staging_alloc_info, staging_buffer, staging_allocation, &staging_info)) {
+        stbi_image_free(pixels);
+        return false;
+    }
+
+    std::memcpy(staging_info.pMappedData, pixels, image_size);
+    stbi_image_free(pixels);
+
+    if (vmaFlushAllocation(allocator, staging_allocation, 0, image_size) != VK_SUCCESS) {
+        std::cerr << "failed to flush texture staging buffer\n";
+        vmaDestroyBuffer(allocator, staging_buffer, staging_allocation);
+        return false;
+    }
+
+    if (!create_image(allocator, static_cast<uint32_t>(tex_width), static_cast<uint32_t>(tex_height), TEXTURE_FORMAT, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, texture_image, texture_image_allocation)) {
+        vmaDestroyBuffer(allocator, staging_buffer, staging_allocation);
+        return false;
+    }
+
+    VkCommandBuffer command_buffer = VK_NULL_HANDLE;
+    if (!begin_single_time_commands(disp, command_pool, command_buffer)) {
+        vmaDestroyBuffer(allocator, staging_buffer, staging_allocation);
+        destroy_texture_image(allocator, texture_image, texture_image_allocation);
+        return false;
+    }
+
+    if (!transition_image_layout(disp, command_buffer, texture_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)) {
+        abort_single_time_commands(disp, command_pool, command_buffer);
+        vmaDestroyBuffer(allocator, staging_buffer, staging_allocation);
+        destroy_texture_image(allocator, texture_image, texture_image_allocation);
+        return false;
+    }
+
+    copy_buffer_to_image(disp, command_buffer, staging_buffer, texture_image, static_cast<uint32_t>(tex_width), static_cast<uint32_t>(tex_height));
+
+    if (!transition_image_layout(disp, command_buffer, texture_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)) {
+        abort_single_time_commands(disp, command_pool, command_buffer);
+        vmaDestroyBuffer(allocator, staging_buffer, staging_allocation);
+        destroy_texture_image(allocator, texture_image, texture_image_allocation);
+        return false;
+    }
+
+    if (!end_single_time_commands(disp, command_pool, graphics_queue, command_buffer)) {
+        vmaDestroyBuffer(allocator, staging_buffer, staging_allocation);
+        destroy_texture_image(allocator, texture_image, texture_image_allocation);
+        return false;
+    }
+
+    vmaDestroyBuffer(allocator, staging_buffer, staging_allocation);
+    return true;
+}
+
+VkSampler create_texture_sampler(const vkb::PhysicalDevice& physical_device, const vkb::DispatchTable& disp) {
+    VkSamplerCreateInfo sampler_info = {};
+    sampler_info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    sampler_info.magFilter = VK_FILTER_LINEAR;
+    sampler_info.minFilter = VK_FILTER_LINEAR;
+    sampler_info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    sampler_info.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    sampler_info.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    sampler_info.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    sampler_info.anisotropyEnable = VK_TRUE;
+    sampler_info.maxAnisotropy = physical_device.properties.limits.maxSamplerAnisotropy;
+    sampler_info.compareEnable = VK_FALSE;
+    sampler_info.compareOp = VK_COMPARE_OP_ALWAYS;
+    sampler_info.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
+    sampler_info.unnormalizedCoordinates = VK_FALSE;
+    sampler_info.mipLodBias = 0.0f;
+    sampler_info.minLod = 0.0f;
+    sampler_info.maxLod = 0.0f;
+
+    VkSampler sampler = VK_NULL_HANDLE;
+    if (disp.createSampler(&sampler_info, nullptr, &sampler) != VK_SUCCESS) {
+        std::cerr << "failed to create texture sampler\n";
+        return VK_NULL_HANDLE;
+    }
+
+    return sampler;
 }
 
 bool create_vertex_buffer(VmaAllocator allocator, const vkb::DispatchTable& disp, VkCommandPool command_pool, VkQueue graphics_queue, const std::vector<Vertex>& vertex_data, VkBuffer& vertex_buffer, VmaAllocation& vertex_buffer_allocation) {
@@ -725,16 +965,20 @@ void update_uniform_buffer(uint32_t current_frame, VmaAllocator allocator, const
 }
 
 VkDescriptorPool create_descriptor_pool(const vkb::DispatchTable& disp) {
-    VkDescriptorPoolSize pool_size = {};
-    pool_size.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    pool_size.descriptorCount = MAX_FRAMES_IN_FLIGHT;
+    std::array<VkDescriptorPoolSize, 2> pool_sizes = {};
+
+    pool_sizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    pool_sizes[0].descriptorCount = MAX_FRAMES_IN_FLIGHT;
+
+    pool_sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    pool_sizes[1].descriptorCount = MAX_FRAMES_IN_FLIGHT;
 
     VkDescriptorPoolCreateInfo pool_info = {};
     pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pool_info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
     pool_info.maxSets = MAX_FRAMES_IN_FLIGHT;
-    pool_info.poolSizeCount = 1;
-    pool_info.pPoolSizes = &pool_size;
+    pool_info.poolSizeCount = static_cast<uint32_t>(pool_sizes.size());
+    pool_info.pPoolSizes = pool_sizes.data();
 
     VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
     if (disp.createDescriptorPool(&pool_info, nullptr, &descriptor_pool) != VK_SUCCESS) {
@@ -745,7 +989,7 @@ VkDescriptorPool create_descriptor_pool(const vkb::DispatchTable& disp) {
     return descriptor_pool;
 }
 
-bool create_descriptor_sets(const vkb::DispatchTable& disp, VkDescriptorPool descriptor_pool, VkDescriptorSetLayout descriptor_set_layout, const std::vector<VkBuffer>& uniform_buffers, std::vector<VkDescriptorSet>& descriptor_sets) {
+bool create_descriptor_sets(const vkb::DispatchTable& disp, VkDescriptorPool descriptor_pool, VkDescriptorSetLayout descriptor_set_layout, const std::vector<VkBuffer>& uniform_buffers, VkImageView texture_image_view, VkSampler texture_sampler, std::vector<VkDescriptorSet>& descriptor_sets) {
     std::vector<VkDescriptorSetLayout> layouts(MAX_FRAMES_IN_FLIGHT, descriptor_set_layout);
 
     VkDescriptorSetAllocateInfo alloc_info = {};
@@ -766,16 +1010,30 @@ bool create_descriptor_sets(const vkb::DispatchTable& disp, VkDescriptorPool des
         buffer_info.offset = 0;
         buffer_info.range = sizeof(UniformBufferObject);
 
-        VkWriteDescriptorSet descriptor_write = {};
-        descriptor_write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        descriptor_write.dstSet = descriptor_sets[i];
-        descriptor_write.dstBinding = 0;
-        descriptor_write.dstArrayElement = 0;
-        descriptor_write.descriptorCount = 1;
-        descriptor_write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        descriptor_write.pBufferInfo = &buffer_info;
+        VkDescriptorImageInfo image_info = {};
+        image_info.sampler = texture_sampler;
+        image_info.imageView = texture_image_view;
+        image_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-        disp.updateDescriptorSets(1, &descriptor_write, 0, nullptr);
+        std::array<VkWriteDescriptorSet, 2> descriptor_writes = {};
+
+        descriptor_writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        descriptor_writes[0].dstSet = descriptor_sets[i];
+        descriptor_writes[0].dstBinding = 0;
+        descriptor_writes[0].dstArrayElement = 0;
+        descriptor_writes[0].descriptorCount = 1;
+        descriptor_writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        descriptor_writes[0].pBufferInfo = &buffer_info;
+
+        descriptor_writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        descriptor_writes[1].dstSet = descriptor_sets[i];
+        descriptor_writes[1].dstBinding = 1;
+        descriptor_writes[1].dstArrayElement = 0;
+        descriptor_writes[1].descriptorCount = 1;
+        descriptor_writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        descriptor_writes[1].pImageInfo = &image_info;
+
+        disp.updateDescriptorSets(static_cast<uint32_t>(descriptor_writes.size()), descriptor_writes.data(), 0, nullptr);
     }
 
     return true;
@@ -814,14 +1072,7 @@ bool create_msaa_resources(VmaAllocator allocator, const vkb::Swapchain& swapcha
         return false;
     }
 
-    VkImageViewCreateInfo view = {};
-    view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    view.image = msaa_image;
-    view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    view.format = swapchain.image_format;
-    view.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-
-    if (disp.createImageView(&view, nullptr, &msaa_view) != VK_SUCCESS) {
+    if (!create_image_view(disp, msaa_image, swapchain.image_format, msaa_view)) {
         std::cerr << "failed to create msaa image view\n";
         return false;
     }
@@ -840,16 +1091,16 @@ bool create_swapchain_image_data(VmaAllocator allocator, vkb::Swapchain& swapcha
     if (!create_msaa_resources(allocator, swapchain, msaa, disp, msaa_image, msaa_allocation, msaa_view)) return false;
 
     auto images_ret = swapchain.get_images();
-    auto views_ret  = swapchain.get_image_views();
-    if (!images_ret || !views_ret) return false;
+    if (!images_ret) return false;
 
     auto& images = images_ret.value();
-    auto& views  = views_ret.value();
 
     sc_images.resize(images.size());
     for (size_t i = 0; i < images.size(); i++) {
         sc_images[i].image = images[i];
-        sc_images[i].view  = views[i];
+        if (!create_image_view(disp, images[i], swapchain.image_format, sc_images[i].view)) {
+            return false;
+        }
 
         VkSemaphoreCreateInfo semaphore_info = {};
         semaphore_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
@@ -1065,7 +1316,7 @@ int recreate_swapchain(VmaAllocator allocator, vkb::Device device, vkb::Swapchai
     return 0;
 }
 
-void cleanup(VmaAllocator allocator, vkb::Device device, vkb::Swapchain& swapchain, vkb::Instance instance, VkSurfaceKHR surface, GLFWwindow* window, const vkb::DispatchTable& disp, std::vector<FrameData>& frames, VkCommandPool command_pool, VkPipeline graphics_pipeline, VkDescriptorSetLayout& descriptor_set_layout, VkPipelineLayout& pipeline_layout, VkDescriptorPool& descriptor_pool, VkBuffer& vertex_buffer, VmaAllocation& vertex_buffer_allocation, VkBuffer& index_buffer, VmaAllocation& index_buffer_allocation, std::vector<VkBuffer>& uniform_buffers, std::vector<VmaAllocation>& uniform_buffer_allocations, std::vector<SwapchainImageData>& sc_images, VkImage& msaa_image, VmaAllocation& msaa_allocation, VkImageView& msaa_view) {
+void cleanup(VmaAllocator allocator, vkb::Device device, vkb::Swapchain& swapchain, vkb::Instance instance, VkSurfaceKHR surface, GLFWwindow* window, const vkb::DispatchTable& disp, std::vector<FrameData>& frames, VkCommandPool command_pool, VkPipeline graphics_pipeline, VkDescriptorSetLayout& descriptor_set_layout, VkPipelineLayout& pipeline_layout, VkDescriptorPool& descriptor_pool, VkBuffer& vertex_buffer, VmaAllocation& vertex_buffer_allocation, VkBuffer& index_buffer, VmaAllocation& index_buffer_allocation, VkImage& texture_image, VmaAllocation& texture_image_allocation, VkImageView& texture_image_view, VkSampler& texture_sampler, std::vector<VkBuffer>& uniform_buffers, std::vector<VmaAllocation>& uniform_buffer_allocations, std::vector<SwapchainImageData>& sc_images, VkImage& msaa_image, VmaAllocation& msaa_allocation, VkImageView& msaa_view) {
     disp.deviceWaitIdle();
 
     destroy_swapchain_image_data(allocator, disp, sc_images, msaa_image, msaa_allocation, msaa_view);
@@ -1083,6 +1334,11 @@ void cleanup(VmaAllocator allocator, vkb::Device device, vkb::Swapchain& swapcha
     disp.destroyDescriptorSetLayout(descriptor_set_layout, nullptr);
     destroy_vertex_buffer(allocator, vertex_buffer, vertex_buffer_allocation);
     destroy_index_buffer(allocator, index_buffer, index_buffer_allocation);
+    if (texture_sampler)    disp.destroySampler(texture_sampler, nullptr);
+    if (texture_image_view) disp.destroyImageView(texture_image_view, nullptr);
+    destroy_texture_image(allocator, texture_image, texture_image_allocation);
+    texture_sampler = VK_NULL_HANDLE;
+    texture_image_view = VK_NULL_HANDLE;
     destroy_uniform_buffers(allocator, uniform_buffers, uniform_buffer_allocations);
 
     vkb::destroy_swapchain(swapchain);
@@ -1145,6 +1401,25 @@ int main() {
     // CREATE COMMAND POOL
     VkCommandPool command_pool = create_command_pool(device, disp);
 
+    // CREATE TEXTURE IMAGE (staging buffer -> device-local image)
+    VkImage texture_image = VK_NULL_HANDLE;
+    VmaAllocation texture_image_allocation = nullptr;
+    if (!create_texture_image(allocator, disp, command_pool, gq, "res/textures/texture.jpg", texture_image, texture_image_allocation)) {
+        assert(false);
+    }
+
+    // CREATE TEXTURE IMAGE VIEW
+    VkImageView texture_image_view = VK_NULL_HANDLE;
+    if (!create_texture_image_view(disp, texture_image, texture_image_view)) {
+        assert(false);
+    }
+
+    // CREATE TEXTURE SAMPLER
+    VkSampler texture_sampler = create_texture_sampler(physical_device, disp);
+    if (texture_sampler == VK_NULL_HANDLE) {
+        assert(false);
+    }
+
     // CREATE VERTEX BUFFER (staging buffer -> device-local buffer)
     VkBuffer vertex_buffer = VK_NULL_HANDLE;
     VmaAllocation vertex_buffer_allocation = nullptr;
@@ -1172,7 +1447,7 @@ int main() {
 
     // ALLOCATE AND UPDATE DESCRIPTOR SETS
     std::vector<VkDescriptorSet> descriptor_sets;
-    if (!create_descriptor_sets(disp, descriptor_pool, descriptor_set_layout, uniform_buffers, descriptor_sets)) {
+    if (!create_descriptor_sets(disp, descriptor_pool, descriptor_set_layout, uniform_buffers, texture_image_view, texture_sampler, descriptor_sets)) {
         assert(false);
     }
 
@@ -1219,7 +1494,7 @@ int main() {
     disp.deviceWaitIdle();
 
     // CLEANUP
-    cleanup(allocator, device, swapchain, instance, surface, window, disp, frames, command_pool, graphics_pipeline, descriptor_set_layout, pipeline_layout, descriptor_pool, vertex_buffer, vertex_buffer_allocation, index_buffer, index_buffer_allocation, uniform_buffers, uniform_buffer_allocations, sc_images, msaa_image, msaa_allocation, msaa_view);
+    cleanup(allocator, device, swapchain, instance, surface, window, disp, frames, command_pool, graphics_pipeline, descriptor_set_layout, pipeline_layout, descriptor_pool, vertex_buffer, vertex_buffer_allocation, index_buffer, index_buffer_allocation, texture_image, texture_image_allocation, texture_image_view, texture_sampler, uniform_buffers, uniform_buffer_allocations, sc_images, msaa_image, msaa_allocation, msaa_view);
 
     return 0;
 }
